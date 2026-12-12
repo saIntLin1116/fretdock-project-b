@@ -64,7 +64,7 @@ import {
 } from './lib/shareAndPrint'
 import { optimizeProgressionVoiceLeading } from './lib/voiceLeading'
 import {
-  getBassMidiForBeat,
+  getBassHitsForBeat,
   getDrumHitsForBeat,
   type BassStyle,
   type DrumStyle,
@@ -795,19 +795,28 @@ export default function App() {
             audioEngine.playMetronomeClick(isAccent)
           }
           if (deps.bassStyle !== 'off') {
-            const bassMidi = getBassMidiForBeat(
+            const bassHits = getBassHitsForBeat(
               deps.bassStyle,
               slot.symbol,
               nextChordSymbol,
               b,
               slotBeats,
             )
-            if (bassMidi !== null) {
-              audioEngine.playBassNote(
-                bassMidi,
-                deps.bassStyle === 'walking' ? beatSec * 0.92 : beatSec * 1.75,
-                0.85,
-              )
+            for (const bh of bassHits) {
+              const bassDelayMs = Math.round(bh.offsetBeats * beatSec * 1000)
+              const bassDurSec = beatSec * bh.durationBeats
+              if (bassDelayMs <= 0) {
+                audioEngine.playBassNote(bh.midi, bassDurSec, bh.velocity)
+              } else {
+                scheduleTimer(() => {
+                  if (
+                    !playbackDepsRef.current.mutePlayback &&
+                    playbackDepsRef.current.bassStyle !== 'off'
+                  ) {
+                    audioEngine.playBassNote(bh.midi, bassDurSec, bh.velocity)
+                  }
+                }, bassDelayMs)
+              }
             }
           }
           if (deps.drumStyle !== 'off') {
@@ -2506,10 +2515,10 @@ export default function App() {
                 setBpm(importedBpm)
                 const nextSlots: ProgressionSlot[] = chords
                   .slice(0, MAX_SLOTS)
-                  .map((sym, i) => ({
+                  .map((item, i) => ({
                     id: `yt-${Date.now()}-${i}`,
-                    symbol: sym,
-                    beats: getDefaultBeatsForTimeSig(timeSignature),
+                    symbol: item.symbol,
+                    beats: Math.max(1, Math.min(12, Math.round(item.beats))),
                     voicingFilter: 'all',
                     voicingIndex: 0,
                     positionLock: 'free',
@@ -2518,7 +2527,6 @@ export default function App() {
                 setSectionA(nextSlots)
                 setActiveSection('A')
                 setShowProgression(true)
-                setWorkspaceTab('studio')
               }}
             />
           </div>
@@ -2642,150 +2650,6 @@ export default function App() {
                 onPlayNote={(soundingMidi) => void audioEngine.playNote(soundingMidi)}
               />
             )}
-
-            {showProgression && (
-              <ProgressionBar
-                lang={lang}
-                activeSection={activeSection}
-                sectionACount={sectionA.length}
-                sectionBCount={sectionB.length}
-                playChainAB={playChainAB}
-                stepRecActive={stepRecActive}
-                loopSelectionActive={loopSelectionActive}
-                slots={progression}
-                savedDrafts={savedDrafts}
-                selectedSlotIds={selectedSlotIds}
-                playingIndex={playingIndex}
-                isPlaying={isPlaying}
-                mutePlayback={mutePlayback}
-                onToggleMutePlayback={() => setMutePlayback((m) => !m)}
-                bpm={bpm}
-                timeSignature={timeSignature}
-                rhythmId={rhythmId}
-                drumStyle={drumStyle}
-                bassStyle={bassStyle}
-                metronomeEnabled={metronomeEnabled}
-                metronomeAccent={metronomeAccent}
-                sustainScale={sustainScale}
-                kbFocused={kbNavVisible && kbNavRow === 'progression'}
-                canUndo={undoStack.length > 0}
-                canRedo={redoStack.length > 0}
-                onUndo={() => {
-                  stopPlayback()
-                  handleUndo()
-                }}
-                onRedo={() => {
-                  stopPlayback()
-                  handleRedo()
-                }}
-                onChangeSection={(sec) => {
-                  stopPlayback()
-                  setActiveSection(sec)
-                  setSelectedSlotIds([])
-                  setAnchorSlotId(null)
-                  setLoopSelectionActive(false)
-                }}
-                onTogglePlayChainAB={() => {
-                  setLoopSelectionActive(false)
-                  setPlayChainAB((p) => !p)
-                }}
-                onToggleStepRec={() => {
-                  setSelectedSlotIds([])
-                  setAnchorSlotId(null)
-                  setStepRecActive((p) => !p)
-                }}
-                onToggleLoopSelection={() => {
-                  setPlayChainAB(false)
-                  setLoopSelectionActive((p) => !p)
-                }}
-                onToggleMetronome={() => setMetronomeEnabled((m) => !m)}
-                onChangeMetronomeAccent={setMetronomeAccent}
-                onChangeTimeSignature={(nextTs) => {
-                  setTimeSignature(nextTs)
-                  setMetronomeAccent(nextTs === '4/4' ? 4 : 3)
-                }}
-                onChangeDrumStyle={setDrumStyle}
-                onChangeBassStyle={setBassStyle}
-                onChangeSustainScale={setSustainScale}
-                onTogglePlay={() => setIsPlaying((p) => !p)}
-                onChangeBpm={setBpm}
-                onChangeRhythm={setRhythmId}
-                onSelectSlot={(slot, idx, { shiftKey, metaOrCtrlKey }) => {
-                  stopPlayback()
-
-                  // Shift+Click: select contiguous range from anchor to clicked slot
-                  if (shiftKey) {
-                    const anchorId = anchorSlotId ?? selectedSlotIds[0]
-                    const anchorIdx = anchorId
-                      ? progression.findIndex((s) => s.id === anchorId)
-                      : -1
-                    if (anchorIdx >= 0) {
-                      const start = Math.min(anchorIdx, idx)
-                      const end = Math.max(anchorIdx, idx)
-                      const rangeIds = progression
-                        .slice(start, end + 1)
-                        .map((s) => s.id)
-                      setSelectedSlotIds(rangeIds)
-                      return
-                    }
-                  }
-
-                  // Cmd/Ctrl+Click: toggle individual slot in multi-selection
-                  if (metaOrCtrlKey) {
-                    setAnchorSlotId(slot.id)
-                    setSelectedSlotIds((prev) =>
-                      prev.includes(slot.id)
-                        ? prev.filter((id) => id !== slot.id)
-                        : [...prev, slot.id],
-                    )
-                    return
-                  }
-
-                  // Normal click: toggle single selection
-                  if (selectedSlotIds.length === 1 && selectedSlotIds[0] === slot.id) {
-                    setSelectedSlotIds([])
-                    setAnchorSlotId(null)
-                    return
-                  }
-
-                  setKbNavRow('progression')
-                  setKbNavVisible(true)
-                  focusProgressionSlot(slot)
-                }}
-                onDeselectSlot={() => {
-                  setSelectedSlotIds([])
-                  setAnchorSlotId(null)
-                }}
-                onUpdateSlot={handleUpdateSlot}
-                onBatchUpdateSlots={handleBatchUpdateSlots}
-                onStepSlotVoicing={handleStepSlotVoicing}
-                onMoveSlot={handleMoveSlot}
-                onRemoveSlot={(id) => {
-                  stopPlayback()
-                  setSelectedSlotIds((prev) => prev.filter((sid) => sid !== id))
-                  if (anchorSlotId === id) setAnchorSlotId(null)
-                  setProgression((prev) => prev.filter((s) => s.id !== id))
-                }}
-                onClear={() => {
-                  stopPlayback()
-                  setSelectedSlotIds([])
-                  setAnchorSlotId(null)
-                  setProgression([])
-                }}
-                onLoadPreset={handleLoadPreset}
-                onSaveDraft={handleSaveDraft}
-                onLoadDraft={handleLoadDraft}
-                onDeleteDraft={handleDeleteDraft}
-                onCopyChordSheet={handleCopyChordSheet}
-                onExportMidi={handleExportMidi}
-                onAutoVoiceLead={handleAutoVoiceLead}
-                onShare={handleShare}
-                onPrintChordSheet={handlePrintChordSheet}
-                onDropChord={handleAddToProgression}
-                onReorderSlots={handleReorderProgression}
-                onOpenAiCoach={() => setShowAiCoach(true)}
-              />
-            )}
           </div>
 
           {/* Right Docked Sidebar: Substitutions Drawer (doesn't push Fretboard down on wide screens) */}
@@ -2805,6 +2669,153 @@ export default function App() {
             </div>
           )}
         </div>
+
+        {/* Shared Bottom Progression Bar (available in both Studio & YouTube Practice tabs) */}
+        {showProgression && (
+          <div className="mt-3">
+            <ProgressionBar
+              lang={lang}
+              activeSection={activeSection}
+              sectionACount={sectionA.length}
+              sectionBCount={sectionB.length}
+              playChainAB={playChainAB}
+              stepRecActive={stepRecActive}
+              loopSelectionActive={loopSelectionActive}
+              slots={progression}
+              savedDrafts={savedDrafts}
+              selectedSlotIds={selectedSlotIds}
+              playingIndex={playingIndex}
+              isPlaying={isPlaying}
+              mutePlayback={mutePlayback}
+              onToggleMutePlayback={() => setMutePlayback((m) => !m)}
+              bpm={bpm}
+              timeSignature={timeSignature}
+              rhythmId={rhythmId}
+              drumStyle={drumStyle}
+              bassStyle={bassStyle}
+              metronomeEnabled={metronomeEnabled}
+              metronomeAccent={metronomeAccent}
+              sustainScale={sustainScale}
+              kbFocused={kbNavVisible && kbNavRow === 'progression'}
+              canUndo={undoStack.length > 0}
+              canRedo={redoStack.length > 0}
+              onUndo={() => {
+                stopPlayback()
+                handleUndo()
+              }}
+              onRedo={() => {
+                stopPlayback()
+                handleRedo()
+              }}
+              onChangeSection={(sec) => {
+                stopPlayback()
+                setActiveSection(sec)
+                setSelectedSlotIds([])
+                setAnchorSlotId(null)
+                setLoopSelectionActive(false)
+              }}
+              onTogglePlayChainAB={() => {
+                setLoopSelectionActive(false)
+                setPlayChainAB((p) => !p)
+              }}
+              onToggleStepRec={() => {
+                setSelectedSlotIds([])
+                setAnchorSlotId(null)
+                setStepRecActive((p) => !p)
+              }}
+              onToggleLoopSelection={() => {
+                setPlayChainAB(false)
+                setLoopSelectionActive((p) => !p)
+              }}
+              onToggleMetronome={() => setMetronomeEnabled((m) => !m)}
+              onChangeMetronomeAccent={setMetronomeAccent}
+              onChangeTimeSignature={(nextTs) => {
+                setTimeSignature(nextTs)
+                setMetronomeAccent(nextTs === '4/4' ? 4 : 3)
+              }}
+              onChangeDrumStyle={setDrumStyle}
+              onChangeBassStyle={setBassStyle}
+              onChangeSustainScale={setSustainScale}
+              onTogglePlay={() => setIsPlaying((p) => !p)}
+              onChangeBpm={setBpm}
+              onChangeRhythm={setRhythmId}
+              onSelectSlot={(slot, idx, { shiftKey, metaOrCtrlKey }) => {
+                stopPlayback()
+
+                // Shift+Click: select contiguous range from anchor to clicked slot
+                if (shiftKey) {
+                  const anchorId = anchorSlotId ?? selectedSlotIds[0]
+                  const anchorIdx = anchorId
+                    ? progression.findIndex((s) => s.id === anchorId)
+                    : -1
+                  if (anchorIdx >= 0) {
+                    const start = Math.min(anchorIdx, idx)
+                    const end = Math.max(anchorIdx, idx)
+                    const rangeIds = progression
+                      .slice(start, end + 1)
+                      .map((s) => s.id)
+                    setSelectedSlotIds(rangeIds)
+                    return
+                  }
+                }
+
+                // Cmd/Ctrl+Click: toggle individual slot in multi-selection
+                if (metaOrCtrlKey) {
+                  setAnchorSlotId(slot.id)
+                  setSelectedSlotIds((prev) =>
+                    prev.includes(slot.id)
+                      ? prev.filter((id) => id !== slot.id)
+                      : [...prev, slot.id],
+                  )
+                  return
+                }
+
+                // Normal click: toggle single selection
+                if (selectedSlotIds.length === 1 && selectedSlotIds[0] === slot.id) {
+                  setSelectedSlotIds([])
+                  setAnchorSlotId(null)
+                  return
+                }
+
+                setKbNavRow('progression')
+                setKbNavVisible(true)
+                focusProgressionSlot(slot)
+              }}
+              onDeselectSlot={() => {
+                setSelectedSlotIds([])
+                setAnchorSlotId(null)
+              }}
+              onUpdateSlot={handleUpdateSlot}
+              onBatchUpdateSlots={handleBatchUpdateSlots}
+              onStepSlotVoicing={handleStepSlotVoicing}
+              onMoveSlot={handleMoveSlot}
+              onRemoveSlot={(id) => {
+                stopPlayback()
+                setSelectedSlotIds((prev) => prev.filter((sid) => sid !== id))
+                if (anchorSlotId === id) setAnchorSlotId(null)
+                setProgression((prev) => prev.filter((s) => s.id !== id))
+              }}
+              onClear={() => {
+                stopPlayback()
+                setSelectedSlotIds([])
+                setAnchorSlotId(null)
+                setProgression([])
+              }}
+              onLoadPreset={handleLoadPreset}
+              onSaveDraft={handleSaveDraft}
+              onLoadDraft={handleLoadDraft}
+              onDeleteDraft={handleDeleteDraft}
+              onCopyChordSheet={handleCopyChordSheet}
+              onExportMidi={handleExportMidi}
+              onAutoVoiceLead={handleAutoVoiceLead}
+              onShare={handleShare}
+              onPrintChordSheet={handlePrintChordSheet}
+              onDropChord={handleAddToProgression}
+              onReorderSlots={handleReorderProgression}
+              onOpenAiCoach={() => setShowAiCoach(true)}
+            />
+          </div>
+        )}
       </main>
 
       {/* Ultra-slim studio footer (desktop only, keeps narrow Side Panel 1-screen) */}

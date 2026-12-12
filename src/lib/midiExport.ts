@@ -150,8 +150,10 @@ export function buildProgressionMidi(options: MidiExportOptions): Uint8Array {
     kick: 36,
     snare: 38,
     hat: 42,
+    open_hat: 46,
     ride: 51,
     rim: 37,
+    clap: 39,
   }
   let cursorBeats = 0
 

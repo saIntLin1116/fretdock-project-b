@@ -207,7 +207,7 @@ class GuitarAudioEngine {
     osc.stop(now + 0.052)
   }
 
-  /** Synthesized studio drum hit (zero external assets, ultra-low latency) */
+  /** Synthesized studio drum hit (kick, snare, hi-hat, open hat, ride, wood rim, clap) */
   playDrumHit(piece: DrumPiece, velocity = 0.8): void {
     if (this.globalMuted) return
     const ctx = this.getContext()
@@ -218,36 +218,92 @@ class GuitarAudioEngine {
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
       osc.type = 'sine'
-      osc.frequency.setValueAtTime(140, now)
+      osc.frequency.setValueAtTime(145, now)
       osc.frequency.exponentialRampToValueAtTime(42, now + 0.11)
       gain.gain.setValueAtTime(0.001, now)
-      gain.gain.linearRampToValueAtTime(0.45 * v, now + 0.006)
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22)
+      gain.gain.linearRampToValueAtTime(0.48 * v, now + 0.005)
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24)
       osc.connect(gain)
       gain.connect(ctx.destination)
       osc.start(now)
-      osc.stop(now + 0.24)
+      osc.stop(now + 0.26)
       return
     }
 
     if (piece === 'rim') {
-      const osc = ctx.createOscillator()
-      const gain = ctx.createGain()
-      osc.type = 'triangle'
-      osc.frequency.setValueAtTime(1650, now)
-      osc.frequency.exponentialRampToValueAtTime(720, now + 0.025)
-      gain.gain.setValueAtTime(0.001, now)
-      gain.gain.linearRampToValueAtTime(0.2 * v, now + 0.002)
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.038)
-      osc.connect(gain)
-      gain.connect(ctx.destination)
-      osc.start(now)
-      osc.stop(now + 0.045)
+      // Authentic wooden cross-stick / rimshot for Bossa Nova & Neo-Soul (no electronic beep)
+      const clickDur = 0.022
+      const clickBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * clickDur), ctx.sampleRate)
+      const clickData = clickBuf.getChannelData(0)
+      for (let i = 0; i < clickData.length; i++) {
+        clickData[i] = (Math.random() * 2 - 1) * Math.exp(-i / (clickData.length * 0.28))
+      }
+      const noise = ctx.createBufferSource()
+      noise.buffer = clickBuf
+      const bp = ctx.createBiquadFilter()
+      bp.type = 'bandpass'
+      bp.frequency.setValueAtTime(1550, now)
+      bp.Q.setValueAtTime(3.2, now)
+      const nGain = ctx.createGain()
+      nGain.gain.setValueAtTime(0.55 * v, now)
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + clickDur)
+      noise.connect(bp)
+      bp.connect(nGain)
+      nGain.connect(ctx.destination)
+      noise.start(now)
+      noise.stop(now + clickDur + 0.005)
+
+      // Subtle short wooden shell knock (~420Hz, 18ms)
+      const wood = ctx.createOscillator()
+      const wGain = ctx.createGain()
+      wood.type = 'sine'
+      wood.frequency.setValueAtTime(440, now)
+      wood.frequency.exponentialRampToValueAtTime(320, now + 0.015)
+      wGain.gain.setValueAtTime(0.16 * v, now)
+      wGain.gain.exponentialRampToValueAtTime(0.001, now + 0.02)
+      wood.connect(wGain)
+      wGain.connect(ctx.destination)
+      wood.start(now)
+      wood.stop(now + 0.025)
       return
     }
 
-    // Noise-based percussion: snare, hi-hat, ride
-    const dur = piece === 'ride' ? 0.28 : piece === 'snare' ? 0.16 : 0.055
+    if (piece === 'clap') {
+      // Multi-tap layered handclap for Synth Pop / Funk / Disco
+      const taps = [0, 0.011, 0.023]
+      for (let tIdx = 0; tIdx < taps.length; tIdx++) {
+        const tapTime = now + taps[tIdx]
+        const dur = tIdx === taps.length - 1 ? 0.14 : 0.03
+        const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate)
+        const d = buf.getChannelData(0)
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1
+        const src = ctx.createBufferSource()
+        src.buffer = buf
+        const bp = ctx.createBiquadFilter()
+        bp.type = 'bandpass'
+        bp.frequency.setValueAtTime(1250, tapTime)
+        bp.Q.setValueAtTime(1.1, tapTime)
+        const g = ctx.createGain()
+        g.gain.setValueAtTime((tIdx === taps.length - 1 ? 0.24 : 0.16) * v, tapTime)
+        g.gain.exponentialRampToValueAtTime(0.001, tapTime + dur)
+        src.connect(bp)
+        bp.connect(g)
+        g.connect(ctx.destination)
+        src.start(tapTime)
+        src.stop(tapTime + dur + 0.01)
+      }
+      return
+    }
+
+    // Noise-based percussion: snare, hi-hat, open_hat, ride
+    const dur =
+      piece === 'ride'
+        ? 0.28
+        : piece === 'open_hat'
+          ? 0.22
+          : piece === 'snare'
+            ? 0.17
+            : 0.055
     const bufSize = Math.floor(ctx.sampleRate * dur)
     const buffer = ctx.createBuffer(1, bufSize, ctx.sampleRate)
     const data = buffer.getChannelData(0)
@@ -262,26 +318,31 @@ class GuitarAudioEngine {
 
     if (piece === 'snare') {
       filter.type = 'bandpass'
-      filter.frequency.setValueAtTime(1900, now)
-      filter.Q.setValueAtTime(0.8, now)
-      gain.gain.setValueAtTime(0.26 * v, now)
+      filter.frequency.setValueAtTime(1950, now)
+      filter.Q.setValueAtTime(0.85, now)
+      gain.gain.setValueAtTime(0.28 * v, now)
       gain.gain.exponentialRampToValueAtTime(0.001, now + dur)
       // Snare body tone
       const body = ctx.createOscillator()
       const bGain = ctx.createGain()
       body.type = 'triangle'
-      body.frequency.setValueAtTime(190, now)
-      body.frequency.exponentialRampToValueAtTime(120, now + 0.07)
-      bGain.gain.setValueAtTime(0.18 * v, now)
-      bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09)
+      body.frequency.setValueAtTime(195, now)
+      body.frequency.exponentialRampToValueAtTime(118, now + 0.07)
+      bGain.gain.setValueAtTime(0.2 * v, now)
+      bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.095)
       body.connect(bGain)
       bGain.connect(ctx.destination)
       body.start(now)
-      body.stop(now + 0.1)
+      body.stop(now + 0.105)
     } else if (piece === 'ride') {
       filter.type = 'highpass'
       filter.frequency.setValueAtTime(5200, now)
       gain.gain.setValueAtTime(0.13 * v, now)
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur)
+    } else if (piece === 'open_hat') {
+      filter.type = 'highpass'
+      filter.frequency.setValueAtTime(6400, now)
+      gain.gain.setValueAtTime(0.15 * v, now)
       gain.gain.exponentialRampToValueAtTime(0.001, now + dur)
     } else {
       // Closed hi-hat
@@ -298,41 +359,58 @@ class GuitarAudioEngine {
     noise.stop(now + dur + 0.01)
   }
 
-  /** Warm electric bass note for Auto Bassline accompaniment */
-  playBassNote(midi: number, durationSec = 0.55, velocity = 0.85): void {
+  /** Warm electric/synth bass note with full musical sustain plateau */
+  playBassNote(midi: number, durationSec = 1.1, velocity = 0.88): void {
     if (this.globalMuted) return
     const ctx = this.getContext()
     const now = ctx.currentTime + 0.006
     const freq = 440 * Math.pow(2, (midi - 69) / 12)
-    const dur = Math.max(0.15, Math.min(durationSec, 2.0))
+    const dur = Math.max(0.2, Math.min(durationSec, 4.0))
 
     const osc1 = ctx.createOscillator()
     const osc2 = ctx.createOscillator()
+    const osc3 = ctx.createOscillator()
     const filter = ctx.createBiquadFilter()
     const gain = ctx.createGain()
 
     osc1.type = 'triangle'
     osc2.type = 'sine'
+    osc3.type = 'sawtooth'
     osc1.frequency.setValueAtTime(freq, now)
     osc2.frequency.setValueAtTime(freq * 0.5, now)
+    osc3.frequency.setValueAtTime(freq, now)
+
+    const osc3Gain = ctx.createGain()
+    osc3Gain.gain.setValueAtTime(0.18, now)
 
     filter.type = 'lowpass'
-    filter.frequency.setValueAtTime(Math.min(freq * 4.5, 900), now)
-    filter.frequency.exponentialRampToValueAtTime(Math.max(freq * 1.4, 180), now + dur)
+    filter.frequency.setValueAtTime(Math.min(freq * 5.2, 1100), now)
+    filter.frequency.exponentialRampToValueAtTime(Math.max(freq * 2.2, 260), now + dur * 0.75)
+
+    // Proper ADSR envelope: punchy attack -> warm sustained plateau -> smooth release
+    const peak = 0.3 * velocity
+    const sustainLevel = peak * 0.78
+    const sustainEnd = now + Math.max(0.08, dur * 0.76)
 
     gain.gain.setValueAtTime(0.001, now)
-    gain.gain.linearRampToValueAtTime(0.28 * velocity, now + 0.015)
+    gain.gain.linearRampToValueAtTime(peak, now + 0.014)
+    gain.gain.linearRampToValueAtTime(sustainLevel, now + Math.min(0.09, dur * 0.25))
+    gain.gain.setValueAtTime(sustainLevel, sustainEnd)
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur)
 
     osc1.connect(filter)
     osc2.connect(filter)
+    osc3.connect(osc3Gain)
+    osc3Gain.connect(filter)
     filter.connect(gain)
     gain.connect(ctx.destination)
 
     osc1.start(now)
     osc2.start(now)
-    osc1.stop(now + dur + 0.04)
-    osc2.stop(now + dur + 0.04)
+    osc3.start(now)
+    osc1.stop(now + dur + 0.05)
+    osc2.stop(now + dur + 0.05)
+    osc3.stop(now + dur + 0.05)
   }
 
   /** Execute a single rhythm stroke event (down, up, mute chuck, bass, pluck, or arpeggio pick) */

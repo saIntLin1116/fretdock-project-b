@@ -194,6 +194,7 @@ function enrichWithGuitarVoiceLeading(
   chords: AiReharmonizeChord[],
   tuningId: TuningId,
   preferFlats: boolean,
+  anchorFret?: number,
 ): AiReharmonizeChord[] {
   let prevVoicing: GuitarVoicing | null = null
   let prevChromas: { chroma: number; name: string }[] = []
@@ -214,10 +215,23 @@ function enrichWithGuitarVoiceLeading(
         }
       })
     } else if (voicings.length > 0) {
-      // Pick a comfortable mid-low starting voicing (Fret 0-7)
-      const comfyIdx = voicings.findIndex((v) => v.minFret <= 5 && v.maxFret <= 8)
-      chosenIdx = comfyIdx >= 0 ? comfyIdx : 0
-      chosen = voicings[chosenIdx] ?? voicings[0]
+      if (typeof anchorFret === 'number' && Number.isFinite(anchorFret)) {
+        // Honor the user's starting fret region (including high-fret voicings!)
+        let bestDist = Number.POSITIVE_INFINITY
+        voicings.forEach((v, idx) => {
+          const dist = Math.abs(voicingCenterFret(v) - anchorFret)
+          if (dist < bestDist) {
+            bestDist = dist
+            chosenIdx = idx
+            chosen = v
+          }
+        })
+      } else {
+        // Pick a comfortable mid-low starting voicing (Fret 0-7)
+        const comfyIdx = voicings.findIndex((v) => v.minFret <= 5 && v.maxFret <= 8)
+        chosenIdx = comfyIdx >= 0 ? comfyIdx : 0
+        chosen = voicings[chosenIdx] ?? voicings[0]
+      }
     }
 
     const info = getChordInfo(chord.symbol)
@@ -454,13 +468,14 @@ function parseRawResult(
   lang: Lang,
   tuningId: TuningId,
   rootKey: RootKey,
+  anchorFret?: number,
 ): AiReharmonizeResult {
   const sanitized = validateAndSanitizeChords(data.chords, fallbackChords, lang)
   if (sanitized.length === 0) {
     throw new Error('No valid chords returned by model')
   }
   const preferFlats = ['F', 'Bb', 'Eb', 'Ab', 'Db'].includes(rootKey)
-  const chords = enrichWithGuitarVoiceLeading(sanitized, tuningId, preferFlats)
+  const chords = enrichWithGuitarVoiceLeading(sanitized, tuningId, preferFlats, anchorFret)
 
   return {
     title:
@@ -507,11 +522,22 @@ function buildLocalSmartReharmonize(params: {
   taskMode: AiTaskMode
   lang: Lang
   tuningId: TuningId
+  anchorFret?: number
   fallbackNote?: string
   diagnosticDetail?: string
 }): AiReharmonizeResult {
-  const { chords, rootKey, mode, style, taskMode, lang, tuningId, fallbackNote, diagnosticDetail } =
-    params
+  const {
+    chords,
+    rootKey,
+    mode,
+    style,
+    taskMode,
+    lang,
+    tuningId,
+    anchorFret,
+    fallbackNote,
+    diagnosticDetail,
+  } = params
   const preferFlats = ['F', 'Bb', 'Eb', 'Ab', 'Db'].includes(rootKey)
   const formatRoot = (note: string) => {
     const simplified = Note.simplify(note)
@@ -751,7 +777,7 @@ function buildLocalSmartReharmonize(params: {
     })
   }
 
-  const enriched = enrichWithGuitarVoiceLeading(out.slice(0, 12), tuningId, preferFlats)
+  const enriched = enrichWithGuitarVoiceLeading(out.slice(0, 12), tuningId, preferFlats, anchorFret)
   const preset = AI_STYLE_PRESETS.find((p) => p.id === style) ?? AI_STYLE_PRESETS[0]
 
   return {
@@ -801,6 +827,7 @@ export async function requestAiReharmonize(params: {
   prompt: string
   lang: Lang
   settings: AiClientSettings
+  anchorFret?: number
   isSignedIn?: boolean
   authToken?: string | null
 }): Promise<AiReharmonizeResult> {
@@ -814,6 +841,7 @@ export async function requestAiReharmonize(params: {
     prompt,
     lang,
     settings,
+    anchorFret,
     isSignedIn = false,
     authToken = null,
   } = params
@@ -827,6 +855,7 @@ export async function requestAiReharmonize(params: {
       taskMode,
       lang,
       tuningId,
+      anchorFret,
     })
   }
 
@@ -863,7 +892,7 @@ export async function requestAiReharmonize(params: {
             systemPrompt,
             userPrompt,
           )
-          return parseRawResult(data, chords, 'gemini', model, lang, tuningId, rootKey)
+          return parseRawResult(data, chords, 'gemini', model, lang, tuningId, rootKey, anchorFret)
         }
         if (p === 'azure' && hasAzureDirect) {
           const { data, model } = await callAzureAiFoundryDirect(
@@ -872,7 +901,7 @@ export async function requestAiReharmonize(params: {
             systemPrompt,
             userPrompt,
           )
-          return parseRawResult(data, chords, 'azure-ai', model, lang, tuningId, rootKey)
+          return parseRawResult(data, chords, 'azure-ai', model, lang, tuningId, rootKey, anchorFret)
         }
       } catch (err) {
         errors.push(err instanceof Error ? err.message : String(err))
@@ -895,6 +924,7 @@ export async function requestAiReharmonize(params: {
         taskMode,
         lang,
         tuningId,
+        anchorFret,
         fallbackNote:
           lang === 'zh'
             ? '目前為訪客離線試用模式（本地樂理引擎）。登入 Google 帳號即可啟用 Gemini 雲端 AI 編曲教練！'
@@ -943,6 +973,7 @@ export async function requestAiReharmonize(params: {
           lang,
           tuningId,
           rootKey,
+          anchorFret,
         )
       }
       if (res.status === 401) {
@@ -955,6 +986,7 @@ export async function requestAiReharmonize(params: {
             taskMode,
             lang,
             tuningId,
+            anchorFret,
             fallbackNote:
               lang === 'zh'
                 ? '請先登入 Google 帳號以使用 Gemini 雲端 AI；本次先以本地樂理引擎提供試用結果。'
@@ -983,6 +1015,7 @@ export async function requestAiReharmonize(params: {
     taskMode,
     lang,
     tuningId,
+    anchorFret,
     fallbackNote,
     diagnosticDetail: errors.length > 0 ? errors.join(' | ') : undefined,
   })

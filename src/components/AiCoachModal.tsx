@@ -28,6 +28,7 @@ import {
   type AiStyleId,
 } from '../lib/aiReharmonize'
 import type { Mode, RootKey, TuningId } from '../lib/musicTheory'
+import { getGuitarVoicings } from '../lib/voicings'
 import type { ProgressionSlot } from './ProgressionBar'
 
 interface AiCoachModalProps {
@@ -83,6 +84,23 @@ export function AiCoachModal({
     [slots],
   )
 
+  const anchorFret = useMemo(() => {
+    const first = slots[0]
+    if (!first) return undefined
+    const { voicings } = getGuitarVoicings(
+      first.symbol,
+      first.voicingFilter ?? 'all',
+      first.positionLock ?? 'free',
+      tuningId,
+      first.stringSetFilter ?? 'all',
+    )
+    if (voicings.length === 0) return undefined
+    const idx = Math.max(0, (first.voicingIndex ?? 0) % voicings.length)
+    const v = voicings[idx]
+    if (!v) return undefined
+    return (v.minFret + v.maxFret) / 2
+  }, [slots, tuningId])
+
   const handleUpdateSettings = (patch: Partial<AiClientSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch }
@@ -108,6 +126,7 @@ export function AiCoachModal({
         prompt,
         lang,
         settings,
+        anchorFret,
         isSignedIn,
         authToken,
       })

@@ -40,6 +40,11 @@ export interface SavedVideoLoop {
   updatedAt?: number
 }
 
+export interface ImportedStudioChord {
+  symbol: string
+  beats: number
+}
+
 interface YouTubePracticeProps {
   lang: Lang
   isActive: boolean
@@ -49,7 +54,7 @@ interface YouTubePracticeProps {
   savedLoops?: SavedVideoLoop[]
   onSaveLoop?: (loop: SavedVideoLoop) => void
   onDeleteLoop?: (id: string) => void
-  onImportToStudio: (chords: string[], bpm: number) => void
+  onImportToStudio: (chords: ImportedStudioChord[], bpm: number) => void
   onAuditionChord: (symbol: string) => void
 }
 
@@ -244,11 +249,123 @@ function loadLoops(): SavedVideoLoop[] {
   return []
 }
 
-function parseChordsList(text: string): string[] {
-  return text
-    .split(/[\s|,→\-]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0 && getChordInfo(s).notes.length > 0)
+interface ParsedChordEvent {
+  symbol: string
+  beats: number
+  startBeat: number
+  endBeat: number
+}
+
+/**
+ * Parses flexible chord timelines:
+ * - Bar-based (`|`): `| Cmaj7 | Am7 D7 | Gmaj7 |` -> 1 chord/bar = barBeats, 2 chords/bar = barBeats/2 each
+ * - Beat holds (`.` or `-`): `| Am7 . . D7 |` -> Am7 gets 3 beats, D7 gets 1 beat
+ * - Explicit beats (`:N` or `(N)`): `Cmaj7:4 Am7:2 D7:2` or `G(3) D(1)`
+ * - Plain space-separated: `Am7 Dm7 G7 Cmaj7` -> equal barBeats per chord
+ */
+function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
+  const safeBarBeats = barBeats === 3 ? 3 : 4
+  const trimmed = text.trim()
+  if (!trimmed) return []
+
+  const rawItems: { symbol: string; beats: number }[] = []
+
+  const parseToken = (raw: string): { symbol: string; explicitBeats?: number } | null => {
+    const clean = raw.trim().replace(/[,→]+$/g, '')
+    if (!clean) return null
+    const colonMatch = clean.match(/^(.+?):(\d+(?:\.\d+)?)$/)
+    if (colonMatch) {
+      const sym = colonMatch[1].trim()
+      const b = Number(colonMatch[2])
+      if (sym && getChordInfo(sym).notes.length > 0 && Number.isFinite(b) && b > 0) {
+        return { symbol: sym, explicitBeats: Math.min(16, Math.max(0.5, b)) }
+      }
+    }
+    const parenMatch = clean.match(/^(.+?)\((\d+(?:\.\d+)?)\)$/)
+    if (parenMatch) {
+      const sym = parenMatch[1].trim()
+      const b = Number(parenMatch[2])
+      if (sym && getChordInfo(sym).notes.length > 0 && Number.isFinite(b) && b > 0) {
+        return { symbol: sym, explicitBeats: Math.min(16, Math.max(0.5, b)) }
+      }
+    }
+    if (getChordInfo(clean).notes.length > 0) {
+      return { symbol: clean }
+    }
+    return null
+  }
+
+  if (trimmed.includes('|')) {
+    const bars = trimmed
+      .split('|')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0)
+
+    for (const bar of bars) {
+      const tokens = bar.split(/\s+/).filter(Boolean)
+      const hasExplicit = tokens.some((tk) => /(?::\d|\(\d)/.test(tk))
+
+      if (hasExplicit) {
+        for (const tk of tokens) {
+          const parsed = parseToken(tk)
+          if (parsed) {
+            rawItems.push({
+              symbol: parsed.symbol,
+              beats: parsed.explicitBeats ?? safeBarBeats / Math.max(1, tokens.length),
+            })
+          }
+        }
+      } else {
+        // Count chord + hold tokens inside the bar so `Am7 . . D7` gives 3 + 1 beats
+        const validEntries: ({ kind: 'chord'; symbol: string } | { kind: 'hold' })[] = []
+        for (const tk of tokens) {
+          if (tk === '.' || tk === '-' || tk === '%') {
+            if (validEntries.length > 0) validEntries.push({ kind: 'hold' })
+            continue
+          }
+          const parsed = parseToken(tk)
+          if (parsed) validEntries.push({ kind: 'chord', symbol: parsed.symbol })
+        }
+        if (validEntries.length === 0) continue
+        const unitBeats = safeBarBeats / validEntries.length
+        for (const entry of validEntries) {
+          if (entry.kind === 'chord') {
+            rawItems.push({ symbol: entry.symbol, beats: unitBeats })
+          } else if (rawItems.length > 0) {
+            rawItems[rawItems.length - 1].beats += unitBeats
+          }
+        }
+      }
+    }
+  } else {
+    const tokens = trimmed.split(/[\s,→]+/).filter(Boolean)
+    for (const tk of tokens) {
+      if ((tk === '.' || tk === '-' || tk === '%') && rawItems.length > 0) {
+        rawItems[rawItems.length - 1].beats += 1
+        continue
+      }
+      const parsed = parseToken(tk)
+      if (parsed) {
+        rawItems.push({
+          symbol: parsed.symbol,
+          beats: parsed.explicitBeats ?? safeBarBeats,
+        })
+      }
+    }
+  }
+
+  let cursor = 0
+  return rawItems.map((item) => {
+    const rounded = Math.round(item.beats * 100) / 100
+    const ev: ParsedChordEvent = {
+      symbol: item.symbol,
+      beats: rounded,
+      startBeat: cursor,
+      endBeat: cursor + rounded,
+    }
+    cursor += rounded
+    return ev
+  })
 }
 
 export function YouTubePractice({
@@ -317,7 +434,18 @@ export function YouTubePractice({
   const metroVolumeRef = useRef(metroVolume)
   metroVolumeRef.current = metroVolume
 
-  const parsedChords = useMemo(() => parseChordsList(chordsText), [chordsText])
+  const parsedChords = useMemo(
+    () => parseChordTimeline(chordsText, metroBeatsPerBar === 3 ? 3 : 4),
+    [chordsText, metroBeatsPerBar],
+  )
+  const totalChordBeats = useMemo(
+    () => parsedChords.reduce((sum, c) => sum + c.beats, 0),
+    [parsedChords],
+  )
+  const hasVariedChordBeats = useMemo(
+    () => parsedChords.some((c) => c.beats !== (parsedChords[0]?.beats ?? 4)),
+    [parsedChords],
+  )
 
   // Persist current YouTube session so switching tabs / reloading never loses loaded URL or state
   useEffect(() => {
@@ -873,16 +1001,20 @@ export function YouTubePractice({
     setLoopName('')
   }
 
-  // Active synced chord index inside A-B loop (evenly spaced across the loop)
+  // Active synced chord index inside A-B loop (weighted by per-chord beat durations)
   const activeChordIdx = useMemo(() => {
-    if (parsedChords.length === 0) return -1
+    if (parsedChords.length === 0 || totalChordBeats <= 0) return -1
     if (pointA !== null && pointB !== null && pointB > pointA) {
       if (currentTime < pointA || currentTime > pointB) return -1
-      const progress = (currentTime - pointA) / (pointB - pointA)
-      return Math.min(parsedChords.length - 1, Math.floor(progress * parsedChords.length))
+      const progress = Math.min(0.999999, Math.max(0, (currentTime - pointA) / (pointB - pointA)))
+      const elapsedBeat = progress * totalChordBeats
+      const found = parsedChords.findIndex(
+        (c) => elapsedBeat >= c.startBeat && elapsedBeat < c.endBeat,
+      )
+      return found >= 0 ? found : parsedChords.length - 1
     }
     return -1
-  }, [parsedChords, pointA, pointB, currentTime])
+  }, [parsedChords, totalChordBeats, pointA, pointB, currentTime])
 
   const videoLoops = savedLoops.filter((l) => l.videoId === videoId)
 
@@ -894,7 +1026,7 @@ export function YouTubePractice({
         ? Math.min(selectedChordIdx, parsedChords.length - 1)
         : -1
   const previewChordSymbol =
-    previewChordIdx >= 0 ? parsedChords[previewChordIdx] : null
+    previewChordIdx >= 0 ? parsedChords[previewChordIdx].symbol : null
 
   const previewData = useMemo(() => {
     if (!previewChordSymbol) return null
@@ -1383,34 +1515,39 @@ export function YouTubePractice({
         <div>
           <label className="mb-1 block text-[11px] text-zinc-400">
             {isZh
-              ? '輸入原曲這段的和弦進行（用空格或 | 分隔，A-B 循環播放時會同步亮燈）：'
-              : 'Enter chords for this section (separated by spaces or | — syncs with A-B loop):'}
+              ? '輸入原曲和弦進行（用 | 分小節可一小節塞多和弦，或用 :拍數／. 延拍）：'
+              : 'Enter chords (use | for bars to fit 2+ chords/bar, or :beats / . hold):'}
           </label>
           <textarea
             rows={2}
             value={chordsText}
             onChange={(e) => setChordsText(e.target.value)}
-            placeholder="Am7 | Dm7 | G7 | Cmaj7"
+            placeholder="Cmaj7 | Am7 D7 | Em7 . . A7 | Dm7:2 G7:2"
             className="w-full rounded-xl border border-white/[0.1] bg-[#0b0d12] p-2.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
           />
+          <p className="mt-1 text-[10px] text-zinc-500">
+            {isZh
+              ? '範例：| Cmaj7 | Am7 D7 |（同小節 2 個和弦各 2 拍）、| Am7 . . D7 |（3 拍 + 1 拍）、或 G:3 D:1'
+              : 'Examples: | Cmaj7 | Am7 D7 | (2 chords share 1 bar), | Am7 . . D7 | (3+1 beats), or G:3 D:1'}
+          </p>
         </div>
 
         {/* Live Synced Chord Pills */}
         {parsedChords.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
-            {parsedChords.map((sym, idx) => {
+            {parsedChords.map((item, idx) => {
               const isLoopActive = idx === activeChordIdx
               const isSelected = activeChordIdx < 0 && idx === previewChordIdx
               return (
                 <button
-                  key={`${sym}-${idx}`}
+                  key={`${item.symbol}-${idx}`}
                   type="button"
                   onClick={() => {
                     setSelectedChordIdx(idx)
                     setPreviewVoicingIdx(0)
-                    onAuditionChord(sym)
+                    onAuditionChord(item.symbol)
                   }}
-                  className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold transition ${
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold transition ${
                     isLoopActive
                       ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200 shadow-[0_0_14px_-3px_rgba(16,185,129,0.8)]'
                       : isSelected
@@ -1418,7 +1555,12 @@ export function YouTubePractice({
                         : 'border-white/[0.08] bg-[#0b0d12] text-zinc-200 hover:border-amber-400/50 hover:text-amber-200'
                   }`}
                 >
-                  {sym}
+                  <span>{item.symbol}</span>
+                  {hasVariedChordBeats && (
+                    <span className="rounded bg-white/10 px-1 text-[9.5px] font-normal text-zinc-400">
+                      {item.beats}b
+                    </span>
+                  )}
                 </button>
               )
             })}
@@ -1547,7 +1689,12 @@ export function YouTubePractice({
         <button
           type="button"
           disabled={parsedChords.length === 0}
-          onClick={() => onImportToStudio(parsedChords, songBpm)}
+          onClick={() =>
+            onImportToStudio(
+              parsedChords.map((c) => ({ symbol: c.symbol, beats: c.beats })),
+              songBpm,
+            )
+          }
           className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 px-3.5 py-2 text-xs font-bold text-zinc-950 shadow-lg transition hover:brightness-110 disabled:opacity-40"
         >
           <span>

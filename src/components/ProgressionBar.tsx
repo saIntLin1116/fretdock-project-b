@@ -743,6 +743,10 @@ export function ProgressionBar({
           <select value={drumStyle} onChange={(e) => onChangeDrumStyle(e.target.value as DrumStyle)} aria-label={t.drumLabel} className={`rounded-lg border px-2 py-1 text-xs font-medium transition focus:outline-none ${drumStyle !== 'off' ? 'border-violet-400/55 bg-violet-500/15 text-violet-100' : 'border-white/[0.08] bg-[#0b0d12] text-zinc-400 hover:border-white/20 hover:text-zinc-200'}`}>
             <option value="off" className="bg-[#12151e] text-zinc-300">🥁 {t.drumOff}</option>
             <option value="pop_rock" className="bg-[#12151e] text-zinc-100">🥁 {t.drumPop}</option>
+            <option value="synth_pop" className="bg-[#12151e] text-zinc-100">🥁 {t.drumSynthPop}</option>
+            <option value="funk" className="bg-[#12151e] text-zinc-100">🥁 {t.drumFunk}</option>
+            <option value="neosoul" className="bg-[#12151e] text-zinc-100">🥁 {t.drumNeosoul}</option>
+            <option value="disco" className="bg-[#12151e] text-zinc-100">🥁 {t.drumDisco}</option>
             <option value="jazz_swing" className="bg-[#12151e] text-zinc-100">🥁 {t.drumJazz}</option>
             <option value="bossa" className="bg-[#12151e] text-zinc-100">🥁 {t.drumBossa}</option>
             <option value="lofi" className="bg-[#12151e] text-zinc-100">🥁 {t.drumLofi}</option>
@@ -752,6 +756,8 @@ export function ProgressionBar({
             <option value="off" className="bg-[#12151e] text-zinc-300">🎸 {t.bassOff}</option>
             <option value="root" className="bg-[#12151e] text-zinc-100">🎸 {t.bassRoot}</option>
             <option value="walking" className="bg-[#12151e] text-zinc-100">🎸 {t.bassWalking}</option>
+            <option value="synth_8th" className="bg-[#12151e] text-zinc-100">🎸 {t.bassSynth8th}</option>
+            <option value="funk_octave" className="bg-[#12151e] text-zinc-100">🎸 {t.bassFunkOctave}</option>
           </select>
         </div>
       )}

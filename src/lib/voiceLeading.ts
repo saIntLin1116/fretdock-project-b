@@ -116,7 +116,16 @@ export function optimizeProgressionVoiceLeading(
   const previousIndices: number[][] = candidates.map((choices) =>
     choices.map(() => -1),
   )
-  costs[0] = candidates[0].map(() => 0)
+  // Anchor slot 0 to the user's currently chosen voicing (e.g. a high-fret shape)
+  // so every subsequent chord voice-leads smoothly from that starting position.
+  const firstSlotChoiceCount = candidates[0].length
+  const anchoredFirstIdx =
+    firstSlotChoiceCount > 0
+      ? Math.max(0, (slots[0].voicingIndex ?? 0) % firstSlotChoiceCount)
+      : 0
+  costs[0] = candidates[0].map((_, idx) =>
+    idx === anchoredFirstIdx ? 0 : Number.POSITIVE_INFINITY,
+  )
 
   for (let slotIndex = 1; slotIndex < candidates.length; slotIndex++) {
     candidates[slotIndex].forEach((current, currentIndex) => {
