@@ -1,0 +1,11 @@
+{
+  "appName": {
+    "message": "FretDock — Guitar Fretboard & Harmony Studio"
+  },
+  "appShortName": {
+    "message": "FretDock"
+  },
+  "appDesc": {
+    "message": "Interactive guitar fretboard, Drop 2 voicings, borrowed chords, reverse chord finder & MIDI progression builder in your Side Panel."
+  }
+}

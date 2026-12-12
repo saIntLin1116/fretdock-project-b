@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://fretdock.vercel.app/sitemap.xml

@@ -1,0 +1,35 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/drafts/{draftId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    match /users/{userId}/favorites/{favoriteId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    match /users/{userId}/youtubeLoops/{loopId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    match /users/{userId}/settings/{docId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    match /users/{userId}/entitlements/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+
+    match /users/{userId}/billing/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+  }
+}

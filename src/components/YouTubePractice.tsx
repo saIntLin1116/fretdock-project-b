@@ -1,0 +1,1634 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowRight,
+  Bookmark,
+  ChevronLeft,
+  ChevronRight,
+  Gauge,
+  Hand,
+  Loader2,
+  Music2,
+  Play,
+  Radio,
+  Repeat,
+  RotateCcw,
+  Timer,
+  Trash2,
+  Volume2,
+  Youtube,
+} from 'lucide-react'
+import type { Lang } from '../i18n'
+import { audioEngine } from '../lib/audio'
+import { detectBpmFromTabAudio } from '../lib/bpmDetector'
+import {
+  GUITAR_TUNINGS,
+  getChordInfo,
+  transposeChordSymbol,
+  type TuningId,
+} from '../lib/musicTheory'
+import { getGuitarVoicings } from '../lib/voicings'
+import { VerticalChordBox } from './VerticalChordBox'
+
+export interface SavedVideoLoop {
+  id: string
+  videoId: string
+  name: string
+  startSec: number
+  endSec: number
+  bpm: number
+  chordsText: string
+  updatedAt?: number
+}
+
+interface YouTubePracticeProps {
+  lang: Lang
+  isActive: boolean
+  capo?: number
+  tuningId?: TuningId
+  preferFlats?: boolean
+  savedLoops?: SavedVideoLoop[]
+  onSaveLoop?: (loop: SavedVideoLoop) => void
+  onDeleteLoop?: (id: string) => void
+  onImportToStudio: (chords: string[], bpm: number) => void
+  onAuditionChord: (symbol: string) => void
+}
+
+interface YTPlayerInstance {
+  destroy: () => void
+  getCurrentTime: () => number
+  getDuration: () => number
+  getPlayerState?: () => number
+  getVideoData?: () => { title?: string; video_id?: string }
+  seekTo: (seconds: number, allowSeekAhead?: boolean) => void
+  setPlaybackRate: (rate: number) => void
+  getAvailablePlaybackRates?: () => number[]
+  playVideo: () => void
+  pauseVideo: () => void
+}
+
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        el: HTMLElement | string,
+        opts: {
+          videoId: string
+          playerVars?: Record<string, string | number>
+          events?: {
+            onReady?: () => void
+          }
+        },
+      ) => YTPlayerInstance
+    }
+    onYouTubeIframeAPIReady?: () => void
+  }
+}
+
+const LOOPS_STORAGE_KEY = 'fretcraft_pro_yt_loops_v1'
+const SESSION_STORAGE_KEY = 'fretcraft_pro_yt_session_v1'
+const VIDEO_PROFILES_STORAGE_KEY = 'fretcraft_pro_yt_video_profiles_v1'
+const MAX_VIDEO_PROFILES = 50
+const SPEEDS = [0.5, 0.75, 0.85, 1.0, 1.15] as const
+
+interface VideoProfile {
+  videoId: string
+  title?: string
+  urlInput: string
+  songBpm: number
+  speed: number
+  beat1OffsetSec: number
+  metroBeatsPerBar: 4 | 3 | 1
+  pointA: number | null
+  pointB: number | null
+  loopEnabled: boolean
+  chordsText: string
+  updatedAt: number
+}
+
+function loadVideoProfiles(): Record<string, VideoProfile> {
+  try {
+    const raw = localStorage.getItem(VIDEO_PROFILES_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, VideoProfile>
+    }
+  } catch {
+    // ignore
+  }
+  return {}
+}
+
+function saveVideoProfile(profile: VideoProfile): void {
+  try {
+    const all = loadVideoProfiles()
+    all[profile.videoId] = profile
+    const entries = Object.entries(all)
+    if (entries.length > MAX_VIDEO_PROFILES) {
+      entries.sort((a, b) => (b[1].updatedAt ?? 0) - (a[1].updatedAt ?? 0))
+      const trimmed: Record<string, VideoProfile> = {}
+      for (const [k, v] of entries.slice(0, MAX_VIDEO_PROFILES)) {
+        trimmed[k] = v
+      }
+      localStorage.setItem(VIDEO_PROFILES_STORAGE_KEY, JSON.stringify(trimmed))
+    } else {
+      localStorage.setItem(VIDEO_PROFILES_STORAGE_KEY, JSON.stringify(all))
+    }
+  } catch {
+    // ignore
+  }
+}
+
+interface YouTubeSessionState {
+  urlInput: string
+  videoId: string
+  speed: number
+  songBpm: number
+  pointA: number | null
+  pointB: number | null
+  loopEnabled: boolean
+  chordsText: string
+  beat1OffsetSec: number
+  metroBeatsPerBar: 4 | 3 | 1
+  metroVolume: number
+}
+
+function loadSession(): YouTubeSessionState {
+  const defaults: YouTubeSessionState = {
+    urlInput: '',
+    videoId: 'jfKfPfyJRdk',
+    speed: 1.0,
+    songBpm: 92,
+    pointA: null,
+    pointB: null,
+    loopEnabled: false,
+    chordsText: 'Am7 | Dm7 | G7 | Cmaj7',
+    beat1OffsetSec: 0,
+    metroBeatsPerBar: 4,
+    metroVolume: 1.0,
+  }
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY)
+    if (!raw) return defaults
+    const parsed = JSON.parse(raw) as Partial<YouTubeSessionState>
+    return {
+      urlInput: typeof parsed.urlInput === 'string' ? parsed.urlInput : defaults.urlInput,
+      videoId:
+        typeof parsed.videoId === 'string' && parsed.videoId.length === 11
+          ? parsed.videoId
+          : defaults.videoId,
+      speed:
+        typeof parsed.speed === 'number' && parsed.speed >= 0.25 && parsed.speed <= 2
+          ? parsed.speed
+          : defaults.speed,
+      songBpm:
+        typeof parsed.songBpm === 'number' && parsed.songBpm >= 20 && parsed.songBpm <= 300
+          ? parsed.songBpm
+          : defaults.songBpm,
+      pointA: typeof parsed.pointA === 'number' ? parsed.pointA : null,
+      pointB: typeof parsed.pointB === 'number' ? parsed.pointB : null,
+      loopEnabled: Boolean(parsed.loopEnabled),
+      chordsText:
+        typeof parsed.chordsText === 'string' ? parsed.chordsText : defaults.chordsText,
+      beat1OffsetSec:
+        typeof parsed.beat1OffsetSec === 'number' && Number.isFinite(parsed.beat1OffsetSec)
+          ? parsed.beat1OffsetSec
+          : 0,
+      metroBeatsPerBar:
+        parsed.metroBeatsPerBar === 3 ? 3 : parsed.metroBeatsPerBar === 1 ? 1 : 4,
+      metroVolume:
+        typeof parsed.metroVolume === 'number' &&
+        parsed.metroVolume >= 0.1 &&
+        parsed.metroVolume <= 2.5
+          ? parsed.metroVolume
+          : 1.2,
+    }
+  } catch {
+    return defaults
+  }
+}
+
+function extractYouTubeId(input: string): string | null {
+  const trimmed = input.trim()
+  if (!trimmed) return null
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed
+  try {
+    const url = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`)
+    const v = url.searchParams.get('v')
+    if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v
+    const parts = url.pathname.split('/').filter(Boolean)
+    const last = parts[parts.length - 1]
+    if (last && /^[a-zA-Z0-9_-]{11}$/.test(last)) return last
+  } catch {
+    // ignore invalid URL
+  }
+  return null
+}
+
+function formatSec(sec: number): string {
+  const s = Math.max(0, Math.floor(sec))
+  const m = Math.floor(s / 60)
+  const rem = s % 60
+  return `${m}:${rem.toString().padStart(2, '0')}`
+}
+
+function loadLoops(): SavedVideoLoop[] {
+  try {
+    const raw = localStorage.getItem(LOOPS_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) return parsed as SavedVideoLoop[]
+  } catch {
+    // ignore
+  }
+  return []
+}
+
+function parseChordsList(text: string): string[] {
+  return text
+    .split(/[\s|,→\-]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && getChordInfo(s).notes.length > 0)
+}
+
+export function YouTubePractice({
+  lang,
+  isActive,
+  capo = 0,
+  tuningId = 'standard',
+  preferFlats = false,
+  savedLoops: externalSavedLoops,
+  onSaveLoop,
+  onDeleteLoop,
+  onImportToStudio,
+  onAuditionChord,
+}: YouTubePracticeProps) {
+  const isZh = lang === 'zh'
+  const [initialSession] = useState<YouTubeSessionState>(loadSession)
+  const [urlInput, setUrlInput] = useState(initialSession.urlInput)
+  const [videoId, setVideoId] = useState<string>(initialSession.videoId)
+  const [playerReady, setPlayerReady] = useState(false)
+  const [currentTime, setCurrentTime] = useState(0)
+  const [speed, setSpeed] = useState<number>(initialSession.speed)
+  const [pointA, setPointA] = useState<number | null>(initialSession.pointA)
+  const [pointB, setPointB] = useState<number | null>(initialSession.pointB)
+  const [loopEnabled, setLoopEnabled] = useState(initialSession.loopEnabled)
+  const [progressiveSpeed, setProgressiveSpeed] = useState(false)
+  const [loopCount, setLoopCount] = useState(0)
+
+  // Song BPM + Tap Tempo + Chord Timeline + Synced Metronome + Auto BPM Detection
+  const [songBpm, setSongBpm] = useState<number>(initialSession.songBpm)
+  const [songBpmDraft, setSongBpmDraft] = useState<string>(String(initialSession.songBpm))
+  const [targetBpmDraft, setTargetBpmDraft] = useState<string>(
+    String(Math.max(15, Math.round(initialSession.songBpm * initialSession.speed))),
+  )
+  const tapTimesRef = useRef<number[]>([])
+  const [chordsText, setChordsText] = useState(initialSession.chordsText)
+  const [loopName, setLoopName] = useState('')
+  const [internalSavedLoops, setInternalSavedLoops] = useState<SavedVideoLoop[]>(loadLoops)
+  const isControlledLoops = externalSavedLoops !== undefined
+  const savedLoops = isControlledLoops ? externalSavedLoops : internalSavedLoops
+  const [metroEnabled, setMetroEnabled] = useState(false)
+  const [metroBeatsPerBar, setMetroBeatsPerBar] = useState<4 | 3 | 1>(
+    initialSession.metroBeatsPerBar,
+  )
+  const [beat1OffsetSec, setBeat1OffsetSec] = useState<number>(initialSession.beat1OffsetSec)
+  const [metroVolume, setMetroVolume] = useState<number>(initialSession.metroVolume)
+  const [activeBeatInBar, setActiveBeatInBar] = useState<number>(-1)
+  const [detectingBpm, setDetectingBpm] = useState(false)
+  const [detectProgress, setDetectProgress] = useState(0)
+  const [detectLevel, setDetectLevel] = useState(0)
+  const [detectNotice, setDetectNotice] = useState<string | null>(null)
+  const detectAbortRef = useRef<AbortController | null>(null)
+  const [selectedChordIdx, setSelectedChordIdx] = useState<number>(0)
+  const [previewVoicingIdx, setPreviewVoicingIdx] = useState<number>(0)
+  const [previewDrop2, setPreviewDrop2] = useState<boolean>(false)
+  const [videoTitle, setVideoTitle] = useState<string>(
+    () => loadVideoProfiles()[initialSession.videoId]?.title ?? '',
+  )
+  const [recentVideos, setRecentVideos] = useState<VideoProfile[]>(() =>
+    Object.values(loadVideoProfiles()).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)),
+  )
+
+  const playerHostRef = useRef<HTMLDivElement | null>(null)
+  const playerRef = useRef<YTPlayerInstance | null>(null)
+  const speedRef = useRef(speed)
+  speedRef.current = speed
+  const metroVolumeRef = useRef(metroVolume)
+  metroVolumeRef.current = metroVolume
+
+  const parsedChords = useMemo(() => parseChordsList(chordsText), [chordsText])
+
+  // Persist current YouTube session so switching tabs / reloading never loses loaded URL or state
+  useEffect(() => {
+    try {
+      const payload: YouTubeSessionState = {
+        urlInput,
+        videoId,
+        speed,
+        songBpm,
+        pointA,
+        pointB,
+        loopEnabled,
+        chordsText,
+        beat1OffsetSec,
+        metroBeatsPerBar,
+        metroVolume,
+      }
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload))
+      // Also save per-video profile keyed by videoId so returning to any song restores its BPM/sync/chords
+      if (videoId && videoId.length === 11) {
+        saveVideoProfile({
+          videoId,
+          title: videoTitle || loadVideoProfiles()[videoId]?.title || undefined,
+          urlInput,
+          songBpm,
+          speed,
+          beat1OffsetSec,
+          metroBeatsPerBar,
+          pointA,
+          pointB,
+          loopEnabled,
+          chordsText,
+          updatedAt: Date.now(),
+        })
+        setRecentVideos(
+          Object.values(loadVideoProfiles()).sort(
+            (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
+          ),
+        )
+      }
+    } catch {
+      // ignore
+    }
+  }, [
+    urlInput,
+    videoId,
+    videoTitle,
+    speed,
+    songBpm,
+    pointA,
+    pointB,
+    loopEnabled,
+    chordsText,
+    beat1OffsetSec,
+    metroBeatsPerBar,
+    metroVolume,
+  ])
+
+  // Abort any in-progress tab audio capture on unmount
+  useEffect(() => {
+    return () => {
+      detectAbortRef.current?.abort()
+    }
+  }, [])
+
+  // Video-synced metronome engine (tracks YouTube original timeline so it auto-scales with any playback speed!)
+  useEffect(() => {
+    if (!isActive || !playerReady || !metroEnabled || songBpm <= 0) {
+      setActiveBeatInBar(-1)
+      return
+    }
+
+    const beatSec = 60 / songBpm
+    let anchorVideoTime = 0
+    let anchorWallMs = performance.now()
+    let lastRawVideoTime = -1
+    let lastTriggeredBeat = Number.NEGATIVE_INFINITY
+    let initialized = false
+
+    const tick = window.setInterval(() => {
+      const p = playerRef.current
+      if (!p) return
+      let state = 0
+      let rawTime = 0
+      try {
+        state = p.getPlayerState?.() ?? 0
+        rawTime = p.getCurrentTime?.() ?? 0
+      } catch {
+        return
+      }
+
+      if (state !== 1) {
+        initialized = false
+        setActiveBeatInBar(-1)
+        return
+      }
+
+      const now = performance.now()
+      if (!initialized) {
+        anchorVideoTime = rawTime
+        anchorWallMs = now
+        lastRawVideoTime = rawTime
+        lastTriggeredBeat = Math.floor((rawTime - beat1OffsetSec) / beatSec)
+        initialized = true
+        return
+      }
+
+      // Smoothly interpolate between YouTube API time updates; re-anchor on seek/loop/drift
+      const predicted = anchorVideoTime + ((now - anchorWallMs) / 1000) * speedRef.current
+      if (Math.abs(rawTime - lastRawVideoTime) > 0.001) {
+        lastRawVideoTime = rawTime
+        if (Math.abs(rawTime - predicted) > 0.14) {
+          anchorVideoTime = rawTime
+          anchorWallMs = now
+          lastTriggeredBeat = Math.floor((rawTime - beat1OffsetSec) / beatSec)
+          return
+        }
+        anchorVideoTime = rawTime
+        anchorWallMs = now
+      }
+
+      const estTime = anchorVideoTime + ((now - anchorWallMs) / 1000) * speedRef.current
+      const beatIndex = Math.floor((estTime - beat1OffsetSec) / beatSec)
+
+      if (beatIndex > lastTriggeredBeat) {
+        lastTriggeredBeat = beatIndex
+        const posInBar = ((beatIndex % metroBeatsPerBar) + metroBeatsPerBar) % metroBeatsPerBar
+        audioEngine.playMetronomeClick(metroBeatsPerBar > 1 && posInBar === 0, metroVolumeRef.current)
+        setActiveBeatInBar(posInBar)
+      }
+    }, 25)
+
+    return () => {
+      window.clearInterval(tick)
+      setActiveBeatInBar(-1)
+    }
+  }, [isActive, playerReady, metroEnabled, songBpm, beat1OffsetSec, metroBeatsPerBar])
+
+  // Pause video (keeping exact timestamp intact) when switching away from YouTube tab
+  useEffect(() => {
+    if (!isActive && playerReady) {
+      try {
+        playerRef.current?.pauseVideo()
+      } catch {
+        // ignore
+      }
+    }
+  }, [isActive, playerReady])
+
+  // Spacebar toggles YouTube play/pause when on YouTube tab and not typing in an input
+  useEffect(() => {
+    if (!isActive || !playerReady) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return
+      const el = document.activeElement as HTMLElement | null
+      const tag = el?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) {
+        return
+      }
+      e.preventDefault()
+      if (tag === 'BUTTON') el?.blur()
+      const p = playerRef.current
+      if (!p) return
+      try {
+        const state = p.getPlayerState?.()
+        if (state === 1) {
+          p.pauseVideo()
+        } else {
+          p.playVideo()
+        }
+      } catch {
+        // ignore
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isActive, playerReady])
+
+  // Persist saved loops when uncontrolled
+  useEffect(() => {
+    if (isControlledLoops) return
+    try {
+      localStorage.setItem(LOOPS_STORAGE_KEY, JSON.stringify(internalSavedLoops))
+    } catch {
+      // ignore
+    }
+  }, [isControlledLoops, internalSavedLoops])
+
+  // Load YouTube IFrame API & mount player when videoId changes
+  useEffect(() => {
+    let cancelled = false
+    setPlayerReady(false)
+
+    const mountPlayer = () => {
+      if (cancelled || !playerHostRef.current || !window.YT?.Player) return
+      if (playerRef.current) {
+        try {
+          playerRef.current.destroy()
+        } catch {
+          // ignore
+        }
+        playerRef.current = null
+      }
+      const div = document.createElement('div')
+      playerHostRef.current.innerHTML = ''
+      playerHostRef.current.appendChild(div)
+
+      playerRef.current = new window.YT.Player(div, {
+        videoId,
+        playerVars: {
+          rel: 0,
+          modestbranding: 1,
+          playsinline: 1,
+        },
+        events: {
+          onReady: () => {
+            if (!cancelled) {
+              setPlayerReady(true)
+              try {
+                const t = playerRef.current?.getVideoData?.()?.title?.trim()
+                if (t) setVideoTitle(t)
+                if (speedRef.current !== 1.0) {
+                  playerRef.current?.setPlaybackRate(speedRef.current)
+                }
+              } catch {
+                // ignore
+              }
+            }
+          },
+        },
+      })
+    }
+
+    if (window.YT?.Player) {
+      mountPlayer()
+    } else {
+      const existing = document.querySelector('script[src*="youtube.com/iframe_api"]')
+      if (!existing) {
+        const tag = document.createElement('script')
+        tag.src = 'https://www.youtube.com/iframe_api'
+        document.head.appendChild(tag)
+      }
+      const prevCb = window.onYouTubeIframeAPIReady
+      window.onYouTubeIframeAPIReady = () => {
+        prevCb?.()
+        mountPlayer()
+      }
+    }
+
+    return () => {
+      cancelled = true
+      if (playerRef.current) {
+        try {
+          playerRef.current.destroy()
+        } catch {
+          // ignore
+        }
+        playerRef.current = null
+      }
+    }
+  }, [videoId])
+
+  // Poll current time for A-B Loop, Progressive Speed Trainer, and live Chord Sync
+  useEffect(() => {
+    if (!playerReady) return
+    const timer = window.setInterval(() => {
+      const p = playerRef.current
+      if (!p) return
+      let t = 0
+      try {
+        t = p.getCurrentTime() || 0
+      } catch {
+        return
+      }
+      setCurrentTime(t)
+
+      if (
+        loopEnabled &&
+        pointA !== null &&
+        pointB !== null &&
+        pointB > pointA + 0.5 &&
+        t >= pointB
+      ) {
+        p.seekTo(pointA, true)
+        setLoopCount((c) => {
+          const nextCount = c + 1
+          if (progressiveSpeed && nextCount % 2 === 0) {
+            setSpeed((curSpeed) => {
+              const bumped = Math.min(1.0, Math.round((curSpeed + 0.05) * 100) / 100)
+              try {
+                p.setPlaybackRate(bumped)
+              } catch {
+                // ignore
+              }
+              return bumped
+            })
+          }
+          return nextCount
+        })
+      }
+    }, 150)
+
+    return () => window.clearInterval(timer)
+  }, [playerReady, loopEnabled, pointA, pointB, progressiveSpeed])
+
+  const handleApplySpeed = (nextSpeed: number) => {
+    const clamped = Math.max(0.25, Math.min(2.0, Math.round(nextSpeed * 100) / 100))
+    setSpeed(clamped)
+    try {
+      playerRef.current?.setPlaybackRate(clamped)
+    } catch {
+      // ignore
+    }
+  }
+
+  const targetPracticeBpm = Math.max(15, Math.round(songBpm * speed))
+
+  useEffect(() => {
+    setSongBpmDraft(String(songBpm))
+  }, [songBpm])
+
+  useEffect(() => {
+    setTargetBpmDraft(String(targetPracticeBpm))
+  }, [targetPracticeBpm])
+
+  const commitSongBpmDraft = (raw: string) => {
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      setSongBpmDraft(String(songBpm))
+      return
+    }
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setSongBpmDraft(String(songBpm))
+      return
+    }
+    const clamped = Math.max(20, Math.min(300, Math.round(parsed)))
+    setSongBpm(clamped)
+    setSongBpmDraft(String(clamped))
+  }
+
+  const commitTargetBpmDraft = (raw: string) => {
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      setTargetBpmDraft(String(targetPracticeBpm))
+      return
+    }
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setTargetBpmDraft(String(targetPracticeBpm))
+      return
+    }
+    const minT = Math.max(15, Math.round(songBpm * 0.25))
+    const maxT = Math.round(songBpm * 2)
+    const clamped = Math.max(minT, Math.min(maxT, Math.round(parsed)))
+    handleSetTargetBpm(clamped)
+    setTargetBpmDraft(String(clamped))
+  }
+
+  const handleSetTargetBpm = (nextTargetBpm: number) => {
+    if (!Number.isFinite(nextTargetBpm) || songBpm <= 0) return
+    const ratio = nextTargetBpm / songBpm
+    handleApplySpeed(ratio)
+  }
+
+  const switchToVideoById = (id: string, inputUrl?: string) => {
+    const saved = loadVideoProfiles()[id]
+    setVideoId(id)
+    setVideoTitle(saved?.title ?? '')
+    if (inputUrl !== undefined) {
+      setUrlInput(inputUrl)
+    } else if (saved?.urlInput) {
+      setUrlInput(saved.urlInput)
+    }
+    setLoopCount(0)
+    if (saved) {
+      setSongBpm(saved.songBpm)
+      setSpeed(saved.speed)
+      setBeat1OffsetSec(saved.beat1OffsetSec)
+      setMetroBeatsPerBar(saved.metroBeatsPerBar)
+      setPointA(saved.pointA)
+      setPointB(saved.pointB)
+      setLoopEnabled(saved.loopEnabled)
+      setChordsText(saved.chordsText)
+      setDetectNotice(
+        isZh
+          ? `已切換並還原設定（原曲 ${saved.songBpm} BPM）`
+          : `Switched & restored (${saved.songBpm} BPM)`,
+      )
+      window.setTimeout(() => setDetectNotice(null), 3500)
+    } else {
+      setSpeed(1.0)
+      setBeat1OffsetSec(0)
+      setPointA(null)
+      setPointB(null)
+      setLoopEnabled(false)
+    }
+  }
+
+  const handleRemoveRecentVideo = (idToRemove: string) => {
+    try {
+      const all = loadVideoProfiles()
+      delete all[idToRemove]
+      localStorage.setItem(VIDEO_PROFILES_STORAGE_KEY, JSON.stringify(all))
+      setRecentVideos(
+        Object.values(all).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)),
+      )
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleLoadUrl = (e: React.FormEvent) => {
+    e.preventDefault()
+    const id = extractYouTubeId(urlInput)
+    if (!id) return
+    switchToVideoById(id, urlInput)
+  }
+
+  const handleSyncBeat1 = () => {
+    let t = currentTime
+    try {
+      t = playerRef.current?.getCurrentTime?.() ?? currentTime
+    } catch {
+      // ignore
+    }
+    const rounded = Math.round(t * 1000) / 1000
+    setBeat1OffsetSec(rounded)
+    audioEngine.playMetronomeClick(true, metroVolumeRef.current)
+    setActiveBeatInBar(0)
+  }
+
+  const handleNudgeOffset = (deltaSec: number) => {
+    setBeat1OffsetSec((prev) => Math.round((prev + deltaSec) * 1000) / 1000)
+  }
+
+  const handleAutoDetectBpm = async () => {
+    if (detectingBpm) {
+      detectAbortRef.current?.abort()
+      setDetectingBpm(false)
+      setDetectProgress(0)
+      return
+    }
+    setDetectNotice(null)
+    setDetectingBpm(true)
+    setDetectProgress(0)
+    const controller = new AbortController()
+    detectAbortRef.current = controller
+
+    try {
+      const result = await detectBpmFromTabAudio({
+        durationMs: 8000,
+        onProgress: (p, lvl) => {
+          setDetectProgress(p)
+          setDetectLevel(lvl)
+        },
+        signal: controller.signal,
+      })
+      // Convert detected audio tempo back to original song BPM if video is currently slowed/sped up
+      const originalBpm = Math.max(
+        40,
+        Math.min(220, Math.round(result.bpm / Math.max(0.25, speedRef.current))),
+      )
+      setSongBpm(originalBpm)
+      setDetectNotice(
+        isZh
+          ? `已偵測原曲約 ${originalBpm} BPM（穩定度 ${Math.round(result.confidence * 100)}%）`
+          : `Detected ~${originalBpm} BPM (confidence ${Math.round(result.confidence * 100)}%)`,
+      )
+      window.setTimeout(() => setDetectNotice(null), 5000)
+    } catch (err) {
+      const code = err instanceof Error ? err.message : ''
+      if (code === 'ABORTED') {
+        setDetectNotice(null)
+      } else if (code === 'NO_AUDIO_TRACK') {
+        setDetectNotice(
+          isZh
+            ? '未勾選「分享分頁音訊」，請再試一次並勾選音訊'
+            : 'No tab audio shared — please check "Share tab audio"',
+        )
+      } else if (code === 'NO_SIGNAL') {
+        setDetectNotice(
+          isZh
+            ? '偵測不到明顯節拍，請確認影片正在播放或改用「Tap 打拍測速」'
+            : 'No clear beat detected — ensure video is playing or use Tap Tempo',
+        )
+      } else if (code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED') {
+        setDetectNotice(
+          isZh
+            ? '此瀏覽器未允許分頁音訊擷取（內建瀏覽器不支援），請用 Chrome 開啟或直接按「Tap 打拍測速」'
+            : 'Tab audio capture unavailable here — open in Chrome or use Tap Tempo',
+        )
+      } else {
+        setDetectNotice(
+          isZh
+            ? '自動測速未啟動，請改用 Chrome 開啟或直接按「Tap 打拍測速」'
+            : 'Auto BPM could not start — try Chrome or use Tap Tempo',
+        )
+      }
+    } finally {
+      setDetectingBpm(false)
+      setDetectProgress(0)
+      setDetectLevel(0)
+      detectAbortRef.current = null
+    }
+  }
+
+  const handleTapTempo = () => {
+    const now = performance.now()
+    const recent = [...tapTimesRef.current, now].filter((t) => now - t < 3000)
+    tapTimesRef.current = recent
+    let nextBpm = songBpm
+    if (recent.length >= 2) {
+      const diffs: number[] = []
+      for (let i = 1; i < recent.length; i++) {
+        diffs.push(recent[i] - recent[i - 1])
+      }
+      const avgMs = diffs.reduce((a, b) => a + b, 0) / diffs.length
+      // Convert tapped tempo back to original song BPM if video is currently slowed/sped up
+      const tappedBpm = 60000 / avgMs
+      nextBpm = Math.max(50, Math.min(200, Math.round(tappedBpm / Math.max(0.25, speedRef.current))))
+      setSongBpm(nextBpm)
+    }
+    // Also align Beat 1 offset to the current video timestamp when video is playing!
+    try {
+      const p = playerRef.current
+      if (p && (p.getPlayerState?.() ?? 0) === 1) {
+        const vidTime = p.getCurrentTime?.() ?? 0
+        setBeat1OffsetSec(Math.round(vidTime * 1000) / 1000)
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleSaveLoop = () => {
+    if (pointA === null || pointB === null || pointB <= pointA) return
+    const next: SavedVideoLoop = {
+      id: `yt-${Date.now()}`,
+      videoId,
+      name: loopName.trim() || `Loop ${formatSec(pointA)}–${formatSec(pointB)}`,
+      startSec: pointA,
+      endSec: pointB,
+      bpm: songBpm,
+      chordsText,
+      updatedAt: Date.now(),
+    }
+    if (onSaveLoop) {
+      onSaveLoop(next)
+    } else {
+      setInternalSavedLoops((prev) => [next, ...prev].slice(0, 20))
+    }
+    setLoopName('')
+  }
+
+  // Active synced chord index inside A-B loop (evenly spaced across the loop)
+  const activeChordIdx = useMemo(() => {
+    if (parsedChords.length === 0) return -1
+    if (pointA !== null && pointB !== null && pointB > pointA) {
+      if (currentTime < pointA || currentTime > pointB) return -1
+      const progress = (currentTime - pointA) / (pointB - pointA)
+      return Math.min(parsedChords.length - 1, Math.floor(progress * parsedChords.length))
+    }
+    return -1
+  }, [parsedChords, pointA, pointB, currentTime])
+
+  const videoLoops = savedLoops.filter((l) => l.videoId === videoId)
+
+  // Live Chord Diagram Preview (follows A-B loop active chord, or user-clicked chord pill)
+  const previewChordIdx =
+    activeChordIdx >= 0
+      ? activeChordIdx
+      : parsedChords.length > 0
+        ? Math.min(selectedChordIdx, parsedChords.length - 1)
+        : -1
+  const previewChordSymbol =
+    previewChordIdx >= 0 ? parsedChords[previewChordIdx] : null
+
+  const previewData = useMemo(() => {
+    if (!previewChordSymbol) return null
+    const shapeSym = transposeChordSymbol(previewChordSymbol, -capo, preferFlats)
+    const info = getChordInfo(shapeSym)
+    const { voicings } = getGuitarVoicings(
+      shapeSym,
+      previewDrop2 ? 'drop2' : 'all',
+      'free',
+      tuningId,
+    )
+    const safeIdx = voicings.length > 0 ? previewVoicingIdx % voicings.length : 0
+    return {
+      shapeSym,
+      info,
+      voicings,
+      safeIdx,
+      activeVoicing: voicings[safeIdx] ?? null,
+      tuning: GUITAR_TUNINGS[tuningId],
+    }
+  }, [previewChordSymbol, capo, preferFlats, previewDrop2, tuningId, previewVoicingIdx])
+
+  return (
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      {/* Left: Video Player + A-B Loop & Speed Controls */}
+      <section className="lg:col-span-7 rounded-2xl border border-white/[0.08] bg-[#12151e] p-3.5 shadow-xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.06]">
+          <div className="flex items-center gap-2">
+            <Youtube className="h-4 w-4 text-rose-400" />
+            <h2 className="text-sm font-bold text-zinc-100">
+              {isZh ? 'YouTube 練歌與 A-B 循環工作室' : 'YouTube Practice & A-B Loop Studio'}
+            </h2>
+            <span className="rounded bg-amber-400 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-zinc-950">
+              PRO
+            </span>
+          </div>
+
+          <form onSubmit={handleLoadUrl} className="flex flex-1 sm:flex-initial items-center gap-1.5">
+            <input
+              type="text"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder={
+                isZh
+                  ? '貼上 YouTube 網址或影片 ID...'
+                  : 'Paste YouTube URL or video ID...'
+              }
+              className="w-full sm:w-64 rounded-lg border border-white/[0.1] bg-[#0b0d12] px-2.5 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+            >
+              {isZh ? '載入' : 'Load'}
+            </button>
+          </form>
+        </div>
+
+        {/* Recently Played Songs Quick Switcher */}
+        {recentVideos.length > 0 && (
+          <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-1 text-[11px]">
+            <span className="shrink-0 font-medium text-zinc-500">
+              {isZh ? '最近播過：' : 'Recent:'}
+            </span>
+            {recentVideos.slice(0, 8).map((item) => {
+              const isCurrent = item.videoId === videoId
+              const label = item.title?.trim() || item.videoId
+              return (
+                <div
+                  key={item.videoId}
+                  className={`inline-flex shrink-0 items-center overflow-hidden rounded-lg border transition ${
+                    isCurrent
+                      ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+                      : 'border-white/[0.08] bg-[#0b0d12] text-zinc-300 hover:border-white/25'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => switchToVideoById(item.videoId)}
+                    title={`${label} (${item.songBpm} BPM)`}
+                    className="inline-flex max-w-[175px] items-center gap-1.5 px-2 py-1 text-left"
+                  >
+                    <span className="truncate">{label}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                      {item.songBpm}
+                    </span>
+                  </button>
+                  {!isCurrent && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveRecentVideo(item.videoId)}
+                      aria-label="Remove recent video"
+                      className="px-1.5 py-1 text-zinc-500 hover:bg-white/10 hover:text-rose-300"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {/* 16:9 Responsive YouTube Embed */}
+        <div className="mt-3 overflow-hidden rounded-xl border border-white/[0.08] bg-black aspect-video">
+          <div ref={playerHostRef} className="h-full w-full [&>iframe]:h-full [&>iframe]:w-full" />
+        </div>
+
+        {/* A-B Loop + Speed + Progressive Trainer */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0b0d12] p-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-mono text-zinc-400">
+              {formatSec(currentTime)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPointA(Math.floor(currentTime * 10) / 10)}
+              className={`rounded-md border px-2 py-1 font-mono text-[11px] font-semibold transition ${
+                pointA !== null
+                  ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
+                  : 'border-white/[0.1] bg-[#12151e] text-zinc-300 hover:border-white/25'
+              }`}
+            >
+              A: {pointA !== null ? formatSec(pointA) : '--:--'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const b = Math.floor(currentTime * 10) / 10
+                setPointB(b)
+                if (pointA !== null && b > pointA) setLoopEnabled(true)
+              }}
+              className={`rounded-md border px-2 py-1 font-mono text-[11px] font-semibold transition ${
+                pointB !== null
+                  ? 'border-sky-400/50 bg-sky-500/15 text-sky-200'
+                  : 'border-white/[0.1] bg-[#12151e] text-zinc-300 hover:border-white/25'
+              }`}
+            >
+              B: {pointB !== null ? formatSec(pointB) : '--:--'}
+            </button>
+            <button
+              type="button"
+              disabled={pointA === null || pointB === null || pointB <= pointA}
+              onClick={() => setLoopEnabled((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-35 ${
+                loopEnabled
+                  ? 'bg-emerald-500 text-zinc-950'
+                  : 'border border-white/[0.1] bg-[#12151e] text-zinc-300 hover:border-emerald-400/50'
+              }`}
+            >
+              <Repeat className="h-3 w-3" />
+              {isZh ? 'A-B 循環' : 'Loop A-B'}
+            </button>
+            {(pointA !== null || pointB !== null) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPointA(null)
+                  setPointB(null)
+                  setLoopEnabled(false)
+                  setLoopCount(0)
+                }}
+                className="rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+                title={isZh ? '重設 A-B' : 'Reset A-B'}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Playback Speed + Progressive Trainer */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Gauge className="h-3.5 w-3.5 text-amber-400" />
+            <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#12151e] p-0.5">
+              {SPEEDS.map((sp) => (
+                <button
+                  key={sp}
+                  type="button"
+                  onClick={() => handleApplySpeed(sp)}
+                  className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold transition ${
+                    Math.abs(speed - sp) < 0.02
+                      ? 'bg-amber-500 text-zinc-950'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {Math.round(sp * 100)}%
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setProgressiveSpeed((v) => !v)
+                setLoopCount(0)
+              }}
+              className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                progressiveSpeed
+                  ? 'border-violet-400/60 bg-violet-500/20 text-violet-200'
+                  : 'border-white/[0.08] bg-[#12151e] text-zinc-400 hover:text-zinc-200'
+              }`}
+              title={
+                isZh
+                  ? '每循環 2 次自動提速 +5%（上限 100%）'
+                  : 'Auto +5% speed every 2 loops up to 100%'
+              }
+            >
+              {isZh ? `漸進加速 (${loopCount})` : `Ramp +5% (${loopCount})`}
+            </button>
+          </div>
+
+          {/* BPM-Synced Practice Speed Row */}
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5 text-zinc-400">
+              <span className="font-medium text-sky-300/90">
+                {isZh ? '練習目標速度 (調倍速)' : 'Practice Target BPM (Speed)'}:
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSetTargetBpm(targetPracticeBpm - 5)}
+                className="rounded border border-white/[0.1] bg-[#12151e] px-1.5 py-0.5 font-mono text-zinc-300 hover:border-sky-400/50 hover:text-sky-200"
+              >
+                -5
+              </button>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={targetBpmDraft}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/[^\d]/g, '')
+                  setTargetBpmDraft(digits)
+                  const num = Number(digits)
+                  const minT = Math.max(15, Math.round(songBpm * 0.25))
+                  const maxT = Math.round(songBpm * 2)
+                  if (digits && num >= minT && num <= maxT) {
+                    handleSetTargetBpm(num)
+                  }
+                }}
+                onBlur={() => commitTargetBpmDraft(targetBpmDraft)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    commitTargetBpmDraft(targetBpmDraft)
+                    ;(e.target as HTMLInputElement).blur()
+                  }
+                }}
+                aria-label={isZh ? '練習目標 BPM' : 'Practice Target BPM'}
+                className="w-16 rounded border border-sky-400/40 bg-[#12151e] px-1.5 py-0.5 text-center font-mono text-xs font-semibold text-sky-200 focus:border-sky-400 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => handleSetTargetBpm(targetPracticeBpm + 5)}
+                className="rounded border border-white/[0.1] bg-[#12151e] px-1.5 py-0.5 font-mono text-zinc-300 hover:border-sky-400/50 hover:text-sky-200"
+              >
+                +5
+              </button>
+              <span className="font-mono text-zinc-500">
+                ({isZh ? '原曲' : 'Orig'} {songBpm} × {Math.round(speed * 100)}%)
+              </span>
+            </div>
+            {Math.abs(speed - 1.0) >= 0.01 && (
+              <button
+                type="button"
+                onClick={() => handleApplySpeed(1.0)}
+                className="rounded border border-white/[0.08] bg-[#12151e] px-2 py-0.5 text-[10.5px] text-zinc-400 hover:text-zinc-200"
+              >
+                {isZh ? '恢復原速' : 'Reset 100%'}
+              </button>
+            )}
+          </div>
+
+          {/* Synced Metronome + Beat 1 Alignment + Auto BPM Detector */}
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setMetroEnabled((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-semibold transition ${
+                  metroEnabled
+                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                    : 'border-white/[0.1] bg-[#12151e] text-zinc-300 hover:border-emerald-400/40'
+                }`}
+              >
+                <Timer className="h-3 w-3" />
+                {isZh ? '同步節拍器' : 'Sync Click'}
+              </button>
+
+              {metroEnabled && (
+                <div className="inline-flex items-center gap-1 px-1">
+                  {Array.from({ length: metroBeatsPerBar }).map((_, idx) => (
+                    <span
+                      key={idx}
+                      className={`h-2 w-2 rounded-full transition ${
+                        activeBeatInBar === idx
+                          ? metroBeatsPerBar > 1 && idx === 0
+                            ? 'bg-amber-400 scale-125 shadow-[0_0_8px_rgba(251,191,36,0.9)]'
+                            : 'bg-emerald-400 scale-110'
+                          : 'bg-zinc-700'
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className="inline-flex rounded-md border border-white/[0.08] bg-[#12151e] p-0.5">
+                {([4, 3, 1] as const).map((bpb) => (
+                  <button
+                    key={bpb}
+                    type="button"
+                    onClick={() => setMetroBeatsPerBar(bpb)}
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                      metroBeatsPerBar === bpb
+                        ? 'bg-zinc-700 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {bpb === 1 ? '1/1' : `${bpb}/4`}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSyncBeat1}
+                className="rounded-md border border-amber-400/35 bg-amber-500/10 px-2 py-1 font-medium text-amber-200 transition hover:border-amber-400/60 hover:bg-amber-500/20"
+                title={
+                  isZh
+                    ? '在歌曲第 1 拍落下瞬間按一下，對齊節拍器起點'
+                    : 'Press right on Beat 1 to align metronome grid'
+                }
+              >
+                {isZh ? '對齊第 1 拍' : 'Sync Beat 1'}
+              </button>
+
+              <div className="inline-flex items-center gap-0.5 font-mono text-[10px] text-zinc-400">
+                <button
+                  type="button"
+                  onClick={() => handleNudgeOffset(-0.02)}
+                  className="rounded border border-white/[0.08] bg-[#12151e] px-1.5 py-0.5 hover:border-white/25 hover:text-zinc-200"
+                  title="-20ms"
+                >
+                  -20ms
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNudgeOffset(0.02)}
+                  className="rounded border border-white/[0.08] bg-[#12151e] px-1.5 py-0.5 hover:border-white/25 hover:text-zinc-200"
+                  title="+20ms"
+                >
+                  +20ms
+                </button>
+              </div>
+
+              {/* Metronome Volume Slider */}
+              <div
+                className="inline-flex items-center gap-1 text-zinc-400"
+                title={isZh ? '調整節拍器音量' : 'Metronome click volume'}
+              >
+                <Volume2 className="h-3 w-3 text-emerald-400" />
+                <input
+                  type="range"
+                  min={0.2}
+                  max={2.4}
+                  step={0.1}
+                  value={metroVolume}
+                  onChange={(e) => setMetroVolume(Number(e.target.value))}
+                  aria-label={isZh ? '節拍器音量' : 'Metronome Volume'}
+                  className="h-1 w-14 accent-emerald-400 cursor-pointer"
+                />
+                <span className="w-8 font-mono text-[10px] text-zinc-500">
+                  {Math.round(metroVolume * 100)}%
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleTapTempo}
+                className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/70 bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-zinc-950 shadow-sm transition hover:bg-amber-400 active:scale-95"
+                title={
+                  isZh
+                    ? '跟著歌曲節拍連點 4 下，測出原曲 BPM 並自動對齊第 1 拍'
+                    : 'Tap 4 times along with the beat to measure original BPM & align Beat 1'
+                }
+              >
+                <Hand className="h-3.5 w-3.5" />
+                {isZh ? 'Tap 打拍測原曲' : 'Tap Song BPM'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleAutoDetectBpm()}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-medium transition ${
+                  detectingBpm
+                    ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
+                    : 'border-sky-400/40 bg-sky-500/10 text-sky-200 hover:border-sky-400/65 hover:bg-sky-500/20'
+                }`}
+                title={
+                  isZh
+                    ? '透過分頁音訊擷取 8 秒自動偵測原曲 BPM（彈窗請選擇目前分頁並勾選音訊）'
+                    : 'Capture 8s of tab audio to auto-detect song BPM (pick this tab + Share tab audio)'
+                }
+              >
+                {detectingBpm ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <span>
+                      {isZh
+                        ? `收音偵測 ${Math.round(detectProgress * 100)}%`
+                        : `Listening ${Math.round(detectProgress * 100)}%`}
+                    </span>
+                    <span className="inline-block h-1.5 w-8 overflow-hidden rounded-full bg-rose-950">
+                      <span
+                        className="block h-full bg-emerald-400 transition-all duration-75"
+                        style={{ width: `${Math.max(8, Math.round(detectLevel * 100))}%` }}
+                      />
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Radio className="h-3 w-3" />
+                    {isZh ? '自動測速' : 'Auto BPM'}
+                  </>
+                )}
+              </button>
+            </div>
+
+            {detectNotice && (
+              <p className="w-full text-[10.5px] text-sky-300">{detectNotice}</p>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Right: Chord Timeline Sync + Send to Studio Reharmonizer + Saved Loops */}
+      <section className="lg:col-span-5 flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#12151e] p-3.5 shadow-xl">
+        <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
+          <div className="flex items-center gap-2">
+            <Music2 className="h-4 w-4 text-amber-400" />
+            <h3 className="text-sm font-bold text-zinc-100">
+              {isZh ? '和弦筆記與同步改編' : 'Chord Notes & Sync Reharmonize'}
+            </h3>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-medium text-amber-300/90">
+              {isZh ? '原曲 BPM' : 'Song BPM'}
+            </span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={songBpmDraft}
+              onChange={(e) => {
+                const digits = e.target.value.replace(/[^\d]/g, '')
+                setSongBpmDraft(digits)
+                const num = Number(digits)
+                if (digits && num >= 20 && num <= 300) {
+                  setSongBpm(num)
+                }
+              }}
+              onBlur={() => commitSongBpmDraft(songBpmDraft)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  commitSongBpmDraft(songBpmDraft)
+                  ;(e.target as HTMLInputElement).blur()
+                }
+              }}
+              aria-label={isZh ? '原曲 BPM' : 'Original Song BPM'}
+              className="w-14 rounded-md border border-amber-400/40 bg-[#0b0d12] px-1.5 py-0.5 text-center font-mono text-xs font-bold text-amber-300 focus:border-amber-400 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={handleTapTempo}
+              className="inline-flex items-center gap-1 rounded-md bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-zinc-950 shadow-sm transition hover:bg-amber-400 active:scale-95"
+              title={
+                isZh
+                  ? '跟著原曲節拍連點 4 下測出原曲 BPM'
+                  : 'Tap 4 times with the song to measure original BPM'
+              }
+            >
+              <Hand className="h-3.5 w-3.5" />
+              {isZh ? 'Tap 打拍' : 'Tap'}
+            </button>
+          </div>
+        </div>
+
+        {/* Chord Sequence Input */}
+        <div>
+          <label className="mb-1 block text-[11px] text-zinc-400">
+            {isZh
+              ? '輸入原曲這段的和弦進行（用空格或 | 分隔，A-B 循環播放時會同步亮燈）：'
+              : 'Enter chords for this section (separated by spaces or | — syncs with A-B loop):'}
+          </label>
+          <textarea
+            rows={2}
+            value={chordsText}
+            onChange={(e) => setChordsText(e.target.value)}
+            placeholder="Am7 | Dm7 | G7 | Cmaj7"
+            className="w-full rounded-xl border border-white/[0.1] bg-[#0b0d12] p-2.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
+          />
+        </div>
+
+        {/* Live Synced Chord Pills */}
+        {parsedChords.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {parsedChords.map((sym, idx) => {
+              const isLoopActive = idx === activeChordIdx
+              const isSelected = activeChordIdx < 0 && idx === previewChordIdx
+              return (
+                <button
+                  key={`${sym}-${idx}`}
+                  type="button"
+                  onClick={() => {
+                    setSelectedChordIdx(idx)
+                    setPreviewVoicingIdx(0)
+                    onAuditionChord(sym)
+                  }}
+                  className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold transition ${
+                    isLoopActive
+                      ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200 shadow-[0_0_14px_-3px_rgba(16,185,129,0.8)]'
+                      : isSelected
+                        ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
+                        : 'border-white/[0.08] bg-[#0b0d12] text-zinc-200 hover:border-amber-400/50 hover:text-amber-200'
+                  }`}
+                >
+                  {sym}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {/* Live Vertical Chord Diagram Preview (syncs with clicked chord & A-B loop playback) */}
+        {previewChordSymbol && previewData && (
+          <div className="rounded-xl border border-white/[0.08] bg-[#0b0d12] p-2.5">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-sm font-bold text-amber-300">
+                  {previewChordSymbol}
+                </span>
+                {capo > 0 && (
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                    Capo {capo} → {previewData.shapeSym}
+                  </span>
+                )}
+                {activeChordIdx >= 0 && (
+                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    {isZh ? '循環同步' : 'Synced'}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1">
+                {previewData.voicings.length > 1 && (
+                  <div className="inline-flex items-center rounded-md border border-white/[0.08] bg-[#12151e] p-0.5 font-mono text-[10.5px] text-zinc-300">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewVoicingIdx(
+                          (previewData.safeIdx - 1 + previewData.voicings.length) %
+                            previewData.voicings.length,
+                        )
+                      }
+                      className="rounded p-0.5 hover:bg-white/10"
+                      aria-label="Previous voicing"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="px-1">
+                      {previewData.safeIdx + 1}/{previewData.voicings.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewVoicingIdx(
+                          (previewData.safeIdx + 1) % previewData.voicings.length,
+                        )
+                      }
+                      className="rounded p-0.5 hover:bg-white/10"
+                      aria-label="Next voicing"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewDrop2((v) => !v)
+                    setPreviewVoicingIdx(0)
+                  }}
+                  className={`rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                    previewDrop2
+                      ? 'border-fuchsia-400/60 bg-fuchsia-500/20 text-fuchsia-200'
+                      : 'border-white/[0.08] bg-[#12151e] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Drop 2
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (previewData.activeVoicing) {
+                      void audioEngine.strumChord(
+                        previewData.activeVoicing.midiNotes.map((m) => m + capo),
+                      )
+                    } else {
+                      onAuditionChord(previewChordSymbol)
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-2 py-0.5 text-[10.5px] font-semibold text-amber-200 hover:bg-amber-500/30"
+                >
+                  <Volume2 className="h-3 w-3" />
+                  {isZh ? '試聽' : 'Strum'}
+                </button>
+              </div>
+            </div>
+
+            {previewData.activeVoicing ? (
+              <div className="mx-auto max-w-[240px]">
+                <VerticalChordBox
+                  voicing={previewData.activeVoicing}
+                  tuningMidi={previewData.tuning.midi}
+                  tuningNames={previewData.tuning.names}
+                  chordNotes={previewData.info.notes}
+                  chordChromas={previewData.info.chromas}
+                  chordDegreeLabels={previewData.info.degreeLabels}
+                  soundingScaleChromas={previewData.info.chromas}
+                  capo={capo}
+                  preferFlats={preferFlats}
+                  labelMode="note"
+                  onPlayNote={(midi) => void audioEngine.playNote(midi)}
+                />
+              </div>
+            ) : (
+              <p className="py-3 text-center text-[11px] text-zinc-500">
+                {previewDrop2
+                  ? isZh
+                    ? '此和弦無 Drop 2 指型（三和弦請關閉 Drop 2）'
+                    : 'No Drop 2 voicing for this triad — toggle Drop 2 off'
+                  : isZh
+                    ? '暫無可用指型'
+                    : 'No voicing available'}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* One-Click Send to Chord Studio to Reharmonize! */}
+        <button
+          type="button"
+          disabled={parsedChords.length === 0}
+          onClick={() => onImportToStudio(parsedChords, songBpm)}
+          className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 px-3.5 py-2 text-xs font-bold text-zinc-950 shadow-lg transition hover:brightness-110 disabled:opacity-40"
+        >
+          <span>
+            {isZh
+              ? '一鍵匯入草稿條（套用代理和弦／Drop 2 改編）'
+              : 'Send to Chord Studio (Reharmonize & Drop 2)'}
+          </span>
+          <ArrowRight className="h-3.5 w-3.5" />
+        </button>
+
+        {/* Save Current A-B Loop */}
+        <div className="mt-1 border-t border-white/[0.06] pt-3">
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={loopName}
+              onChange={(e) => setLoopName(e.target.value)}
+              placeholder={isZh ? '段落名稱（如：副歌、Solo）' : 'Section name (e.g. Chorus, Solo)'}
+              className="min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0b0d12] px-2.5 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={pointA === null || pointB === null || pointB <= pointA}
+              onClick={handleSaveLoop}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-35"
+            >
+              <Bookmark className="h-3 w-3" />
+              {isZh ? '儲存段落' : 'Save Loop'}
+            </button>
+          </div>
+
+          {videoLoops.length > 0 && (
+            <div className="mt-2 flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+              {videoLoops.map((loop) => (
+                <div
+                  key={loop.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#0b0d12] px-2.5 py-1.5 text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPointA(loop.startSec)
+                      setPointB(loop.endSec)
+                      setSongBpm(loop.bpm)
+                      setChordsText(loop.chordsText)
+                      setLoopEnabled(true)
+                      try {
+                        playerRef.current?.seekTo(loop.startSec, true)
+                        playerRef.current?.playVideo()
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-amber-200"
+                  >
+                    <Play className="h-3 w-3 shrink-0 text-emerald-400" />
+                    <span className="truncate font-semibold text-zinc-100">{loop.name}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                      {formatSec(loop.startSec)}–{formatSec(loop.endSec)} · {loop.bpm} BPM
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onDeleteLoop) {
+                        onDeleteLoop(loop.id)
+                      } else {
+                        setInternalSavedLoops((prev) => prev.filter((item) => item.id !== loop.id))
+                      }
+                    }}
+                    className="rounded p-1 text-zinc-500 hover:bg-white/10 hover:text-rose-300"
+                    aria-label="Delete loop"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  )
+}

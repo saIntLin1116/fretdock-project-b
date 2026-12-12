@@ -1,0 +1,1725 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Note } from 'tonal'
+import {
+  ArrowLeftRight,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Eraser,
+  Layers,
+  Lock,
+  Play,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  Unlock,
+  Volume2,
+} from 'lucide-react'
+import { TRANSLATIONS, type Lang } from '../i18n'
+import { VerticalChordBox } from './VerticalChordBox'
+import {
+  GUITAR_TUNINGS,
+  ROOT_KEYS,
+  detectChordsFromFrets,
+  getChordInfo,
+  spellMidiNote,
+  toggleChordMajorMinor,
+  type CapoSuggestion,
+  type DiatonicChord,
+  type RootKey,
+  type TuningId,
+} from '../lib/musicTheory'
+import {
+  SCALE_DEFINITIONS,
+  buildScaleMapData,
+  getCagedBoxRanges,
+  type ScaleId,
+} from '../lib/scales'
+import {
+  POSITION_BOUNDS,
+  type GuitarVoicing,
+  type PositionLockPreset,
+  type StringSetFilter,
+  type VoicingFilter,
+} from '../lib/voicings'
+
+export type FretboardViewMode = 'voicing' | 'allTones' | 'scale' | 'reverse'
+export type FretboardLabelMode = 'note' | 'degree'
+
+interface FretboardProps {
+  lang: Lang
+  rootKey: RootKey
+  soundingChordSymbol: string
+  shapeChordSymbol: string
+  shapeChordNotes: string[]
+  shapeChordChromas: number[]
+  shapeChordDegreeLabels: string[]
+  diatonicChords: DiatonicChord[]
+  soundingScaleChromas: number[]
+  shapeScaleChromas: number[]
+  shapeScaleNotes: string[]
+  preferFlats: boolean
+  capo: number
+  capoSuggestions: CapoSuggestion[]
+  tuningId: TuningId
+  voicings: GuitarVoicing[]
+  voicingIndex: number
+  hasExactMatchInPosition: boolean
+  viewMode: FretboardViewMode
+  voicingFilter: VoicingFilter
+  stringSetFilter: StringSetFilter
+  positionLock: PositionLockPreset
+  labelMode: FretboardLabelMode
+  showScaleOverlay: boolean
+  onChangeCapo: (capo: number) => void
+  onChangeTuning: (tuning: TuningId) => void
+  onChangeViewMode: (mode: FretboardViewMode) => void
+  onChangeVoicingFilter: (filter: VoicingFilter) => void
+  onChangeStringSet: (set: StringSetFilter) => void
+  onChangePositionLock: (preset: PositionLockPreset) => void
+  onChangeLabelMode: (mode: FretboardLabelMode) => void
+  onToggleScaleOverlay: () => void
+  onChangeVoicingIndex: (idx: number) => void
+  onSwitchToSevenths: () => void
+  isFavorited: boolean
+  onToggleFavorite: () => void
+  onToggleMajorMinor: () => void
+  onAddChord: (symbol: string, roman?: string) => void
+  onStrum: () => void
+  onArpeggio: () => void
+  onStrumMidiNotes: (midiNotes: number[]) => void
+  onArpeggioMidiNotes: (midiNotes: number[]) => void
+  onPlayNote: (soundingMidi: number) => void
+}
+
+const INLAY_FRETS = new Set([3, 5, 7, 9, 15, 17, 19, 21])
+
+export function Fretboard({
+  lang,
+  rootKey,
+  soundingChordSymbol,
+  shapeChordSymbol,
+  shapeChordNotes,
+  shapeChordChromas,
+  shapeChordDegreeLabels,
+  diatonicChords,
+  soundingScaleChromas,
+  shapeScaleChromas,
+  shapeScaleNotes,
+  preferFlats,
+  capo,
+  capoSuggestions,
+  tuningId,
+  voicings,
+  voicingIndex,
+  hasExactMatchInPosition,
+  viewMode,
+  voicingFilter,
+  stringSetFilter,
+  positionLock,
+  labelMode,
+  showScaleOverlay,
+  onChangeCapo,
+  onChangeTuning,
+  onChangeViewMode,
+  onChangeVoicingFilter,
+  onChangeStringSet,
+  onChangePositionLock,
+  onChangeLabelMode,
+  onToggleScaleOverlay,
+  onChangeVoicingIndex,
+  onSwitchToSevenths,
+  isFavorited,
+  onToggleFavorite,
+  onToggleMajorMinor,
+  onAddChord,
+  onStrum,
+  onArpeggio,
+  onStrumMidiNotes,
+  onArpeggioMidiNotes,
+  onPlayNote,
+}: FretboardProps) {
+  const t = TRANSLATIONS[lang]
+  const [pulsingKey, setPulsingKey] = useState<string | null>(null)
+  const [showCompactTools, setShowCompactTools] = useState(false)
+  const [capoPitchMode, setCapoPitchMode] = useState<'shape' | 'sounding'>('shape')
+  // PRO Scale Map state
+  const [scaleRoot, setScaleRoot] = useState<RootKey>(rootKey)
+  const [scaleId, setScaleId] = useState<ScaleId>('minor_pentatonic')
+  const [highlightChordInScale, setHighlightChordInScale] = useState<boolean>(true)
+  const [show22Frets, setShow22Frets] = useState<boolean>(false)
+  const [activeCagedBox, setActiveCagedBox] = useState<1 | 2 | 3 | 4 | 5 | null>(null)
+
+  // Keep Scale Map root synced when user changes the global Key at the top
+  useEffect(() => {
+    setScaleRoot(rootKey)
+  }, [rootKey])
+
+  // Reverse Chord Finder state: 6 strings (index 0 = low 6th string .. index 5 = high 1st string)
+  const [reverseFrets, setReverseFrets] = useState<(number | null)[]>([
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+  ])
+
+  const tuning = GUITAR_TUNINGS[tuningId]
+  const activeVoicing = voicings[voicingIndex] ?? null
+  const isReverseMode = viewMode === 'reverse'
+  const isScaleMode = viewMode === 'scale'
+
+  const scaleMap = useMemo(
+    () => buildScaleMapData(scaleRoot, scaleId, capo, preferFlats),
+    [scaleRoot, scaleId, capo, preferFlats],
+  )
+
+  const cagedBoxes = useMemo(
+    () => getCagedBoxRanges(scaleMap.shapeRootChroma, tuning.midi[0]),
+    [scaleMap.shapeRootChroma, tuning.midi],
+  )
+
+  const detectedChords = useMemo(
+    () =>
+      isReverseMode
+        ? detectChordsFromFrets(
+            reverseFrets,
+            tuning.midi,
+            capo,
+            diatonicChords,
+            preferFlats,
+          )
+        : [],
+    [isReverseMode, reverseFrets, tuning.midi, capo, diatonicChords, preferFlats],
+  )
+
+  const reverseSoundingMidis = useMemo(() => {
+    const list: number[] = []
+    reverseFrets.forEach((f, idx) => {
+      if (f !== null) list.push(tuning.midi[idx] + f + capo)
+    })
+    return list.sort((a, b) => a - b)
+  }, [reverseFrets, tuning.midi, capo])
+
+  const isDrop2TriadEmpty =
+    viewMode === 'voicing' &&
+    (voicingFilter === 'drop2' || voicingFilter === 'drop2Rootless') &&
+    shapeChordChromas.length < 4
+
+  const effectiveViewMode: FretboardViewMode =
+    viewMode === 'voicing' && !activeVoicing ? 'allTones' : viewMode
+
+  const totalFrets = isScaleMode && show22Frets ? 22 : 15
+
+  const selectedCagedBox =
+    isScaleMode && activeCagedBox !== null
+      ? cagedBoxes.find((b) => b.box === activeCagedBox) ?? null
+      : null
+
+  const isLocked =
+    !isReverseMode && (selectedCagedBox !== null || positionLock !== 'free')
+  const [rangeMin, rangeMax]: [number, number] = selectedCagedBox
+    ? [selectedCagedBox.minFret, selectedCagedBox.maxFret]
+    : !isReverseMode && positionLock !== 'free'
+      ? POSITION_BOUNDS[positionLock]
+      : [0, totalFrets]
+
+  const rootChroma = shapeChordChromas[0] ?? -1
+
+  const isOutsideTensionChroma = (shapeChroma: number) => {
+    const soundingChroma = (((shapeChroma + capo) % 12) + 12) % 12
+    return !soundingScaleChromas.includes(soundingChroma)
+  }
+
+  // Compact SVG Layout constants (expands cleanly for 22-fret Scale Map)
+  const width = totalFrets > 15 ? 1360 : 1040
+  const height = 194
+  const leftPad = 58
+  const rightPad = 20
+  const topPad = 22
+  const bottomPad = 24
+  const nutWidth = 7
+  const boardWidth = width - leftPad - rightPad
+  const fretWidth = boardWidth / totalFrets
+  const stringSpacing = (height - topPad - bottomPad) / 5
+
+  // Standard TAB orientation: String 1 (high, index 5) at top, String 6 (low, index 0) at bottom
+  const getStringY = (stringIdx: number) => topPad + (5 - stringIdx) * stringSpacing
+  const getFretX = (fret: number) => leftPad + fret * fretWidth
+  const getDotX = (fret: number) =>
+    fret === 0 ? leftPad - 18 : leftPad + (fret - 0.5) * fretWidth
+
+  const handleFretClick = (stringIdx: number, fret: number, shapeMidi: number) => {
+    if (isReverseMode) {
+      setReverseFrets((prev) => {
+        const next = [...prev]
+        next[stringIdx] = prev[stringIdx] === fret ? null : fret
+        return next
+      })
+      onPlayNote(shapeMidi + capo)
+      return
+    }
+
+    const key = `${stringIdx}-${fret}`
+    setPulsingKey(key)
+    onPlayNote(shapeMidi + capo)
+    window.setTimeout(() => {
+      setPulsingKey((prev) => (prev === key ? null : prev))
+    }, 320)
+  }
+
+  const getDegreeForChroma = (chroma: number): string => {
+    const idx = shapeChordChromas.indexOf(chroma)
+    if (idx !== -1) return shapeChordDegreeLabels[idx] ?? ''
+    if (activeVoicing?.rootless && rootChroma >= 0) {
+      const diff = (chroma - rootChroma + 12) % 12
+      if (diff === 2) return '9'
+      if (diff === 5) return '11'
+      if (diff === 9) return '13'
+    }
+    return ''
+  }
+
+  const getInversionLabel = (inv?: GuitarVoicing['inversion']): string => {
+    if (inv === 'root') return t.invRoot
+    if (inv === '1st') return t.inv1st
+    if (inv === '2nd') return t.inv2nd
+    if (inv === '3rd') return t.inv3rd
+    return ''
+  }
+
+  const preferredSpellingNotes = [...shapeChordNotes, ...shapeScaleNotes]
+
+  const positionPresets: { id: PositionLockPreset; label: string }[] = [
+    { id: 'free', label: t.positionFree },
+    { id: 'pos_0_4', label: t.pos_0_4 },
+    { id: 'pos_3_7', label: t.pos_3_7 },
+    { id: 'pos_5_9', label: t.pos_5_9 },
+    { id: 'pos_7_12', label: t.pos_7_12 },
+    { id: 'pos_9_14', label: t.pos_9_14 },
+  ]
+
+  const lockStartX = rangeMin <= 1 ? leftPad : getFretX(rangeMin - 1)
+  const lockEndX = getFretX(rangeMax)
+
+  const hasAnyOutsideNote = shapeChordChromas.some(isOutsideTensionChroma)
+
+  return (
+    <section className="rounded-2xl border border-white/[0.08] bg-[#12151e] p-3 sm:p-3.5 shadow-xl">
+      {/* Header Row: Reverse Finder OR Scale Map PRO OR Normal Chord Info */}
+      {isReverseMode ? (
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-1 text-xs font-semibold text-cyan-200">
+              <Search className="h-3.5 w-3.5" />
+              {t.reverseMode}
+            </span>
+
+            {reverseSoundingMidis.length < 2 ? (
+              <span className="text-xs text-zinc-400">{t.reverseEmpty}</span>
+            ) : detectedChords.length === 0 ? (
+              <span className="text-xs text-amber-300/90">{t.reverseNoMatch}</span>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {detectedChords.slice(0, 4).map((det, idx) => (
+                  <div
+                    key={det.symbol}
+                    className={`inline-flex items-center overflow-hidden rounded-lg border ${
+                      idx === 0
+                        ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-100'
+                        : 'border-white/[0.1] bg-[#0b0d12] text-zinc-200'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onStrumMidiNotes(det.midiNotes)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs"
+                    >
+                      <span className="font-mono font-bold">{det.symbol}</span>
+                      <span
+                        className={`rounded px-1 py-0.5 font-mono text-[10px] ${
+                          det.romanInKey
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        {det.romanInKey ?? t.reverseOutsideKey}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAddChord(det.symbol, det.romanInKey ?? undefined)
+                      }
+                      title={t.addToProg}
+                      className="border-l border-white/[0.08] px-1.5 py-1.5 text-zinc-300 transition hover:bg-amber-500/25 hover:text-amber-200"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={reverseSoundingMidis.length === 0}
+              onClick={() => onStrumMidiNotes(reverseSoundingMidis)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-40"
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              {t.strumChord}
+            </button>
+            <button
+              type="button"
+              disabled={reverseSoundingMidis.length === 0}
+              onClick={() => onArpeggioMidiNotes(reverseSoundingMidis)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-white/25 hover:bg-white/[0.08] disabled:opacity-40"
+            >
+              <Play className="h-3.5 w-3.5 text-amber-400" />
+              {t.arpeggio}
+            </button>
+            <button
+              type="button"
+              onClick={() => setReverseFrets([null, null, null, null, null, null])}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-white/25 hover:text-zinc-100"
+            >
+              <Eraser className="h-3.5 w-3.5" />
+              {t.reverseClear}
+            </button>
+          </div>
+        </div>
+      ) : isScaleMode ? (
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-gradient-to-r from-amber-500/20 to-violet-500/20 px-2.5 py-1 text-xs font-bold text-amber-200">
+              <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+              {t.scaleMapMode}
+              <span className="ml-0.5 rounded bg-amber-400 px-1 py-0.2 font-mono text-[9px] font-extrabold text-zinc-950">
+                PRO
+              </span>
+            </span>
+
+            {/* Scale Root Selector */}
+            <select
+              value={scaleRoot}
+              onChange={(e) => setScaleRoot(e.target.value as RootKey)}
+              aria-label={t.rootLabel}
+              className="rounded-lg border border-amber-400/40 bg-[#0b0d12] px-2 py-1 font-mono text-xs font-bold text-amber-300 focus:border-amber-400 focus:outline-none"
+            >
+              {ROOT_KEYS.map((rk) => (
+                <option key={`sr-${rk}`} value={rk} className="bg-[#12151e] text-zinc-100">
+                  {rk}
+                </option>
+              ))}
+            </select>
+
+            {/* Scale Type Grouped Selector */}
+            <select
+              value={scaleId}
+              onChange={(e) => setScaleId(e.target.value as ScaleId)}
+              aria-label={t.scaleMapMode}
+              style={{ colorScheme: 'dark' }}
+              className="rounded-lg border border-violet-400/40 bg-[#0b0d12] px-2.5 py-1 text-xs font-semibold text-violet-100 focus:border-violet-400 focus:outline-none"
+            >
+              <optgroup
+                label={t.scaleCatPentatonic}
+                className="bg-[#12151e] text-amber-300"
+              >
+                {SCALE_DEFINITIONS.filter((s) => s.category === 'pentatonic').map((s) => (
+                  <option
+                    key={s.id}
+                    value={s.id}
+                    className="bg-[#12151e] text-zinc-100"
+                  >
+                    {lang === 'zh' ? s.labelZh : s.labelEn}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup
+                label={t.scaleCatModes}
+                className="bg-[#12151e] text-amber-300"
+              >
+                {SCALE_DEFINITIONS.filter((s) => s.category === 'modes').map((s) => (
+                  <option
+                    key={s.id}
+                    value={s.id}
+                    className="bg-[#12151e] text-zinc-100"
+                  >
+                    {lang === 'zh' ? s.labelZh : s.labelEn}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup
+                label={t.scaleCatAdvanced}
+                className="bg-[#12151e] text-amber-300"
+              >
+                {SCALE_DEFINITIONS.filter((s) => s.category === 'advanced').map((s) => (
+                  <option
+                    key={s.id}
+                    value={s.id}
+                    className="bg-[#12151e] text-zinc-100"
+                  >
+                    {lang === 'zh' ? s.labelZh : s.labelEn}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+
+            {/* Scale Tone Pills */}
+            <div className="flex flex-wrap items-center gap-1">
+              {scaleMap.soundingNotes.map((note, idx) => {
+                const semi = scaleMap.def.semitones[idx]
+                const isChar = scaleMap.def.characteristicSemitones.includes(semi)
+                return (
+                  <span
+                    key={`sn-${note}-${idx}`}
+                    className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
+                      idx === 0
+                        ? 'border border-amber-500/40 bg-amber-500/20 text-amber-300'
+                        : isChar
+                          ? 'border border-rose-400/50 bg-rose-500/20 text-rose-200'
+                          : 'border border-violet-500/30 bg-violet-500/15 text-violet-200'
+                    }`}
+                  >
+                    {note}
+                    <span className="text-[9px] opacity-75">
+                      {scaleMap.def.degrees[idx]}
+                    </span>
+                  </span>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* CAGED Box 1-5 Quick Selector */}
+            <div className="inline-flex items-center rounded-lg border border-amber-400/30 bg-[#0b0d12] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setActiveCagedBox(null)}
+                className={`rounded-md px-2 py-0.5 font-medium transition ${
+                  activeCagedBox === null
+                    ? 'bg-amber-500/25 text-amber-200'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {t.scaleBoxAll}
+              </button>
+              {cagedBoxes.map((b) => (
+                <button
+                  key={b.box}
+                  type="button"
+                  onClick={() =>
+                    setActiveCagedBox((prev) => (prev === b.box ? null : b.box))
+                  }
+                  title={`${b.label} (Frets ${b.minFret}–${b.maxFret})`}
+                  className={`rounded-md px-1.5 py-0.5 font-mono font-semibold transition ${
+                    activeCagedBox === b.box
+                      ? 'bg-amber-500 text-zinc-950'
+                      : 'text-zinc-400 hover:text-amber-200'
+                  }`}
+                >
+                  B{b.box}
+                </button>
+              ))}
+            </div>
+
+            {/* Highlight Active Chord Safe Tones Toggle */}
+            <button
+              type="button"
+              onClick={() => setHighlightChordInScale((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                highlightChordInScale
+                  ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                  : 'border-white/[0.08] bg-[#0b0d12] text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+              {t.scaleHighlightChord} ({soundingChordSymbol})
+            </button>
+
+            {/* 15 / 22 Frets Toggle */}
+            <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setShow22Frets(false)}
+                className={`rounded-md px-2 py-0.5 font-mono font-medium transition ${
+                  !show22Frets
+                    ? 'bg-zinc-800 text-zinc-100'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {t.scaleFrets15}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShow22Frets(true)}
+                className={`rounded-md px-2 py-0.5 font-mono font-medium transition ${
+                  show22Frets
+                    ? 'bg-violet-500/30 text-violet-100'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {t.scaleFrets22}
+              </button>
+            </div>
+
+            {/* Play Ascending Scale Audition */}
+            <button
+              type="button"
+              onClick={() => onArpeggioMidiNotes(scaleMap.auditionMidiNotes)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              {t.scalePlayAudition}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xl font-bold tracking-tight text-zinc-50">
+                {soundingChordSymbol}
+              </h2>
+
+              {(() => {
+                const flipped = toggleChordMajorMinor(soundingChordSymbol)
+                if (flipped === soundingChordSymbol) return null
+                return (
+                  <button
+                    type="button"
+                    onClick={onToggleMajorMinor}
+                    title={t.flipMajMinTitle}
+                    className="inline-flex items-center gap-1 rounded-lg border border-violet-400/35 bg-violet-500/15 px-2 py-0.5 font-mono text-xs font-semibold text-violet-200 transition hover:border-violet-400/70 hover:bg-violet-500/25"
+                  >
+                    <ArrowLeftRight className="h-3 w-3 text-violet-300" />
+                    {flipped}
+                  </button>
+                )
+              })()}
+
+              {capo > 0 && (
+                <span className="rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-xs font-semibold text-emerald-200">
+                  Capo {capo} → {t.capoPlayingShape}: {shapeChordSymbol}
+                </span>
+              )}
+
+              <span className="text-xs text-zinc-400">{t.chordTones}:</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(() => {
+                  const displayNotes =
+                    capo > 0 && capoPitchMode === 'sounding'
+                      ? getChordInfo(soundingChordSymbol).notes
+                      : shapeChordNotes
+                  return displayNotes.map((note, idx) => {
+                    const chroma = shapeChordChromas[idx] ?? 0
+                    const isOutside = isOutsideTensionChroma(chroma)
+                    return (
+                      <span
+                        key={`${note}-${idx}`}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-xs font-semibold ${
+                          isOutside
+                            ? 'border border-dashed border-rose-400/70 bg-rose-500/20 text-rose-200'
+                            : idx === 0
+                              ? 'border border-amber-500/30 bg-amber-500/20 text-amber-300'
+                              : 'border border-sky-500/25 bg-sky-500/15 text-sky-300'
+                        }`}
+                      >
+                        {note}
+                        <span className="text-[10px] opacity-80">
+                          {shapeChordDegreeLabels[idx]}
+                        </span>
+                      </span>
+                    )
+                  })
+                })()}
+              </div>
+
+              {effectiveViewMode === 'voicing' &&
+                activeVoicing?.type === 'drop2' && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-fuchsia-500/35 bg-fuchsia-500/15 px-2.5 py-0.5 text-[11px] font-medium text-fuchsia-200">
+                    <span>{activeVoicing.rootless ? 'Drop 2 Rootless' : 'Drop 2'}</span>
+                    <span className="opacity-50">·</span>
+                    <span>{getInversionLabel(activeVoicing.inversion)}</span>
+                    <span className="opacity-50">·</span>
+                    <span className="font-mono">
+                      {t.stringsPrefix} {activeVoicing.stringSet}
+                    </span>
+                  </span>
+                )}
+
+              {effectiveViewMode === 'voicing' &&
+                activeVoicing?.type === 'shell' && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-200">
+                    <span>{t.shellVoicingTag}</span>
+                    <span className="opacity-50">·</span>
+                    <span className="font-mono">{activeVoicing.stringSet}</span>
+                  </span>
+                )}
+            </div>
+          </div>
+
+          {/* Playback & Voicing Switcher */}
+          <div className="flex flex-wrap items-center gap-2">
+            {effectiveViewMode === 'voicing' && voicings.length > 0 && (
+              <div className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#0b0d12] px-1.5 py-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeVoicingIndex(
+                      (voicingIndex - 1 + voicings.length) % voicings.length,
+                    )
+                  }
+                  className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                  aria-label="Previous voicing"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <span className="px-1.5 font-mono text-xs text-zinc-300">
+                  {t.voicingLabel} {voicingIndex + 1} {t.voicingOf} {voicings.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeVoicingIndex((voicingIndex + 1) % voicings.length)
+                  }
+                  className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                  aria-label="Next voicing"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={onToggleFavorite}
+              title={isFavorited ? t.favRemove : t.favAdd}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+                isFavorited
+                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                  : 'border-white/[0.1] bg-white/[0.04] text-zinc-300 hover:border-amber-400/40 hover:text-amber-200'
+              }`}
+            >
+              <Star
+                className={`h-3.5 w-3.5 ${
+                  isFavorited ? 'fill-amber-400 text-amber-400' : 'text-zinc-400'
+                }`}
+              />
+              <span className="hidden md:inline">
+                {isFavorited ? t.favRemove : t.favAdd}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onAddChord(soundingChordSymbol)}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-amber-400/50 hover:bg-amber-500/15 hover:text-amber-200"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t.addToProg}
+            </button>
+
+            <button
+              type="button"
+              onClick={onStrum}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 shadow-[0_0_16px_-4px_rgba(245,158,11,0.7)] transition hover:bg-amber-400 active:scale-[0.98]"
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              {t.strumChord}
+            </button>
+
+            <button
+              type="button"
+              onClick={onArpeggio}
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-white/25 hover:bg-white/[0.08] active:scale-[0.98]"
+            >
+              <Play className="h-3.5 w-3.5 text-amber-400" />
+              {t.arpeggio}
+            </button>
+
+            {/* Compact Side Panel: quick Drop 2 + Settings toggle */}
+            <button
+              type="button"
+              onClick={() =>
+                onChangeVoicingFilter(voicingFilter === 'drop2' ? 'all' : 'drop2')
+              }
+              className={`sm:hidden rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition ${
+                voicingFilter === 'drop2'
+                  ? 'border-fuchsia-400/60 bg-fuchsia-500/20 text-fuchsia-200'
+                  : 'border-white/[0.1] bg-[#0b0d12] text-zinc-300'
+              }`}
+            >
+              Drop 2
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowCompactTools((v) => !v)}
+              className={`sm:hidden inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                showCompactTools
+                  ? 'border-amber-400/70 bg-amber-500/20 text-amber-100 shadow-[0_0_12px_-4px_rgba(245,158,11,0.55)]'
+                  : 'border-amber-400/40 bg-amber-500/10 text-amber-200 hover:border-amber-400/65 hover:bg-amber-500/15'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-amber-300" />
+              {t.compactSettings}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Desktop left-aligned collapsible toggle for Fretboard Toolbars */}
+      <div className="hidden sm:flex mt-2 items-center border-t border-white/[0.06] pt-2">
+        <button
+          type="button"
+          onClick={() => setShowCompactTools((v) => !v)}
+          aria-expanded={showCompactTools}
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+            showCompactTools ||
+            voicingFilter !== 'all' ||
+            stringSetFilter !== 'all' ||
+            positionLock !== 'free' ||
+            capo > 0 ||
+            tuningId !== 'standard' ||
+            showScaleOverlay ||
+            viewMode !== 'voicing'
+              ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+              : 'border-white/[0.08] bg-[#0b0d12] text-zinc-300 hover:border-amber-400/40 hover:text-amber-200'
+          }`}
+        >
+          <SlidersHorizontal className="h-3 w-3 shrink-0 text-amber-400" />
+          <span>{t.compactSettings}</span>
+          {showCompactTools ? (
+            <ChevronUp className="h-3.5 w-3.5 text-zinc-400" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+          )}
+        </button>
+      </div>
+
+      {/* Fretboard Toolbars (collapsible on both desktop and narrow Side Panel) */}
+      <div className={showCompactTools ? 'block' : 'hidden'}>
+      {/* Fretboard Toolbar Row 1: View Mode (Voicing / All / Reverse), Type, Labels, Tuning, Scale Overlay */}
+      <div className="mt-2.5 sm:mt-2 flex flex-wrap items-center gap-2.5 border-t sm:border-t-0 border-white/[0.06] pt-2 sm:pt-0 text-xs">
+        <div className="flex items-center gap-1.5">
+          <span className="text-zinc-400">{t.displayMode}:</span>
+          <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5">
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('voicing')}
+              className={`rounded-md px-2.5 py-1 font-medium transition ${
+                viewMode === 'voicing'
+                  ? 'bg-zinc-800 text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {t.voicingMode}
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('allTones')}
+              className={`rounded-md px-2.5 py-1 font-medium transition ${
+                viewMode === 'allTones'
+                  ? 'bg-zinc-800 text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {t.allTonesMode}
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('scale')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                viewMode === 'scale'
+                  ? 'bg-violet-500/30 text-violet-100'
+                  : 'text-amber-200/85 hover:text-amber-100'
+              }`}
+            >
+              <Sparkles className="h-3 w-3 text-amber-300" />
+              {t.scaleMapMode}
+              <span className="rounded bg-amber-400/90 px-1 font-mono text-[9px] font-extrabold text-zinc-950">
+                PRO
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('reverse')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                viewMode === 'reverse'
+                  ? 'bg-cyan-500/25 text-cyan-200'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Search className="h-3 w-3" />
+              {t.reverseMode}
+            </button>
+          </div>
+        </div>
+
+        {viewMode === 'voicing' && (
+          <div className="flex items-center gap-1.5">
+            <span className="text-zinc-400">{t.voicingFilter}:</span>
+            <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5">
+              {(
+                [
+                  ['all', t.filterAll],
+                  ['standard', t.filterStandard],
+                  ['drop2', t.filterDrop2],
+                  ['drop2Rootless', t.filterDrop2Rootless],
+                ] as const
+              ).map(([filterId, label]) => (
+                <button
+                  key={filterId}
+                  type="button"
+                  onClick={() => onChangeVoicingFilter(filterId)}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    voicingFilter === filterId
+                      ? filterId === 'drop2' || filterId === 'drop2Rootless'
+                        ? 'bg-fuchsia-500/25 text-fuchsia-200'
+                        : 'bg-zinc-800 text-zinc-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {!isReverseMode && (
+          <div className="flex items-center gap-1.5">
+            <span className="text-zinc-400">{t.labelMode}:</span>
+            <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5">
+              <button
+                type="button"
+                onClick={() => onChangeLabelMode('note')}
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                  labelMode === 'note'
+                    ? 'bg-zinc-800 text-zinc-100'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {t.noteNames}
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeLabelMode('degree')}
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                  labelMode === 'degree'
+                    ? 'bg-zinc-800 text-zinc-100'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {t.degrees}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Alternate Tuning Selector */}
+        <div className="flex items-center gap-1.5">
+          <span className="text-zinc-400">{t.tuningLabel}:</span>
+          <select
+            value={tuningId}
+            onChange={(e) => onChangeTuning(e.target.value as TuningId)}
+            aria-label={t.tuningLabel}
+            className="rounded-lg border border-white/[0.08] bg-[#0b0d12] px-2 py-1 text-xs font-medium text-zinc-200 focus:border-amber-400/50 focus:outline-none"
+          >
+            {(Object.keys(GUITAR_TUNINGS) as TuningId[]).map((tid) => (
+              <option key={tid} value={tid} className="bg-[#12151e]">
+                {lang === 'zh'
+                  ? GUITAR_TUNINGS[tid].labelZh
+                  : GUITAR_TUNINGS[tid].labelEn}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <button
+          type="button"
+          onClick={onToggleScaleOverlay}
+          className={`ml-auto inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium transition ${
+            showScaleOverlay
+              ? 'border-violet-400/50 bg-violet-500/15 text-violet-200'
+              : 'border-white/[0.08] bg-[#0b0d12] text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Layers className="h-3.5 w-3.5" />
+          {t.scaleOverlay}
+        </button>
+      </div>
+
+      {/* Fretboard Toolbar Row 2: Position Lock + Capo Controls */}
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2 text-xs">
+        {!isReverseMode ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 font-medium ${
+                isLocked ? 'text-amber-300' : 'text-zinc-400'
+              }`}
+            >
+              {isLocked ? (
+                <Lock className="h-3.5 w-3.5 text-amber-400" />
+              ) : (
+                <Unlock className="h-3.5 w-3.5 text-zinc-500" />
+              )}
+              {t.positionLock}:
+            </span>
+            <div className="inline-flex flex-wrap rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5">
+              {positionPresets.map((p) => {
+                const active = positionLock === p.id
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => onChangePositionLock(p.id)}
+                    className={`rounded-md px-2.5 py-1 font-medium transition ${
+                      active
+                        ? p.id === 'free'
+                          ? 'bg-zinc-800 text-zinc-100'
+                          : 'bg-amber-500/20 text-amber-300 shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                )
+              })}
+            </div>
+
+            {viewMode === 'voicing' && (
+              <div className="flex items-center gap-1.5 sm:ml-2">
+                <span
+                  className={`font-medium ${
+                    stringSetFilter !== 'all' ? 'text-sky-300' : 'text-zinc-400'
+                  }`}
+                >
+                  {t.stringSetLabel}:
+                </span>
+                <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5">
+                  {(
+                    [
+                      ['all', t.stringSetAll],
+                      ['4-3-2-1', '4-3-2-1'],
+                      ['5-4-3-2', '5-4-3-2'],
+                      ['6-5-4-3', '6-5-4-3'],
+                    ] as const
+                  ).map(([setId, label]) => {
+                    const active = stringSetFilter === setId
+                    return (
+                      <button
+                        key={setId}
+                        type="button"
+                        onClick={() => onChangeStringSet(setId)}
+                        className={`rounded-md px-2 py-1 font-mono text-[11px] font-medium transition ${
+                          active
+                            ? setId === 'all'
+                              ? 'bg-zinc-800 text-zinc-100'
+                              : 'bg-sky-500/25 text-sky-200 shadow-sm'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <span className="text-xs text-cyan-200/80">{t.reverseHint}</span>
+        )}
+
+        {/* Capo Selector + Open-Key Suggestions */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`font-medium ${capo > 0 ? 'text-emerald-300' : 'text-zinc-400'}`}
+          >
+            {t.capoLabel}:
+          </span>
+          <select
+            value={capo}
+            onChange={(e) => onChangeCapo(Number(e.target.value))}
+            aria-label={t.capoLabel}
+            className="rounded-lg border border-white/[0.08] bg-[#0b0d12] px-2 py-1 font-mono text-xs text-zinc-200 focus:border-emerald-400/50 focus:outline-none"
+          >
+            <option value={0}>{t.capoOff} (0)</option>
+            {[1, 2, 3, 4, 5, 6, 7].map((c) => (
+              <option key={c} value={c}>
+                Capo {c}
+              </option>
+            ))}
+          </select>
+
+          {capo > 0 && (
+            <div className="inline-flex rounded-lg border border-emerald-500/35 bg-[#0b0d12] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setCapoPitchMode('shape')}
+                className={`rounded-md px-2 py-0.5 font-medium transition ${
+                  capoPitchMode === 'shape'
+                    ? 'bg-emerald-500/25 text-emerald-200'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {t.capoPitchShape}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCapoPitchMode('sounding')}
+                className={`rounded-md px-2 py-0.5 font-medium transition ${
+                  capoPitchMode === 'sounding'
+                    ? 'bg-emerald-500/25 text-emerald-200'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {t.capoPitchSounding}
+              </button>
+            </div>
+          )}
+
+          {capoSuggestions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {capoSuggestions.map((s) => (
+                <button
+                  key={s.capo}
+                  type="button"
+                  onClick={() => onChangeCapo(capo === s.capo ? 0 : s.capo)}
+                  className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
+                    capo === s.capo
+                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                      : 'border-white/[0.08] bg-[#0b0d12] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                  }`}
+                >
+                  C{s.capo}→{s.playedKey}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+      </div>
+
+      {/* Contextual Notices */}
+      {isDrop2TriadEmpty && (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-fuchsia-500/30 bg-fuchsia-500/10 px-3 py-1.5 text-xs text-fuchsia-200">
+          <span>{t.drop2NeedsSeventh}</span>
+          <button
+            type="button"
+            onClick={onSwitchToSevenths}
+            className="rounded-md bg-fuchsia-500/25 px-2.5 py-1 font-semibold text-fuchsia-100 transition hover:bg-fuchsia-500/40"
+          >
+            {t.switchToSevenths}
+          </button>
+        </div>
+      )}
+
+      {!isReverseMode && !isDrop2TriadEmpty && viewMode === 'voicing' && !activeVoicing && (
+        <div className="mt-2.5 rounded-lg border border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200">
+          {t.noVoicingFallback}
+        </div>
+      )}
+
+      {effectiveViewMode === 'voicing' &&
+        isLocked &&
+        activeVoicing &&
+        !hasExactMatchInPosition && (
+          <div className="mt-2.5 rounded-lg border border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200/90">
+            {t.nearestPositionHint}
+          </div>
+        )}
+
+      {/* Always-visible Color Legend Strip (above fretboard so sticky ProgressionBar never covers it) */}
+      {!isReverseMode && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-300">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {isScaleMode ? (
+              <>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+                  {t.rootNote}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-violet-500" />
+                  {t.scaleTone}
+                </span>
+                {scaleMap.def.characteristicSemitones.length > 0 && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-rose-500" />
+                    {t.scaleCharacteristic}
+                  </span>
+                )}
+                {highlightChordInScale && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full border-2 border-emerald-400" />
+                    {t.scaleChordSafe}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+                  {t.rootNote}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-sky-500" />
+                  {t.chordTone}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-fuchsia-500" />
+                  Drop 2
+                </span>
+                {hasAnyOutsideNote && (
+                  <span className="inline-flex items-center gap-1.5 text-rose-300">
+                    <span className="h-2.5 w-2.5 rounded-full bg-rose-500 ring-1 ring-rose-300 ring-offset-1 ring-offset-[#12151e]" />
+                    {t.outsideTension}
+                  </span>
+                )}
+                {showScaleOverlay && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full border border-violet-400/70 bg-[#1e1b2e]" />
+                    {t.scaleTone}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+          <span className="hidden md:inline text-[10.5px] text-zinc-500">
+            {isScaleMode
+              ? `${scaleRoot} ${lang === 'zh' ? scaleMap.def.labelZh : scaleMap.def.labelEn} — ${lang === 'zh' ? scaleMap.def.vibeZh : scaleMap.def.vibeEn}`
+              : t.clickFretHint}
+          </span>
+        </div>
+      )}
+
+      {/* Compact Vertical 5-Fret Chord Box on narrow screens (< 540px, ideal for Chrome Side Panel) */}
+      {effectiveViewMode === 'voicing' && activeVoicing && (
+        <div className="mt-2 sm:hidden">
+          <VerticalChordBox
+            voicing={activeVoicing}
+            tuningMidi={tuning.midi}
+            tuningNames={tuning.names}
+            chordNotes={shapeChordNotes}
+            chordChromas={shapeChordChromas}
+            chordDegreeLabels={shapeChordDegreeLabels}
+            soundingScaleChromas={soundingScaleChromas}
+            capo={capo}
+            capoPitchMode={capoPitchMode}
+            preferFlats={preferFlats}
+            labelMode={labelMode}
+            onPlayNote={onPlayNote}
+          />
+        </div>
+      )}
+
+      {/* Full Horizontal Interactive SVG Fretboard (always shown on >= sm, and on narrow screens when in All Tones or Reverse mode) */}
+      <div
+        className={`mt-2 overflow-x-auto ${
+          effectiveViewMode === 'voicing' && activeVoicing ? 'hidden sm:block' : 'block'
+        }`}
+      >
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="w-full max-h-[210px] min-w-[580px] select-none"
+          role="img"
+          aria-label="Interactive Guitar Fretboard"
+        >
+          <defs>
+            <linearGradient id="fretboardWood" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#1b1921" />
+              <stop offset="50%" stopColor="#15141b" />
+              <stop offset="100%" stopColor="#100f15" />
+            </linearGradient>
+          </defs>
+
+          <rect
+            x={leftPad}
+            y={topPad - 12}
+            width={boardWidth}
+            height={height - topPad - bottomPad + 24}
+            rx={6}
+            fill="url(#fretboardWood)"
+            stroke={isReverseMode ? 'rgba(34,211,238,0.35)' : 'rgba(255,255,255,0.08)'}
+            strokeWidth={1}
+          />
+
+          {/* Dimmed out-of-range regions & highlight bracket when Position Lock is active */}
+          {isLocked && (
+            <g>
+              {rangeMin > 1 && (
+                <rect
+                  x={leftPad}
+                  y={topPad - 12}
+                  width={lockStartX - leftPad}
+                  height={height - topPad - bottomPad + 24}
+                  fill="rgba(7, 9, 14, 0.56)"
+                />
+              )}
+              {rangeMax < totalFrets && (
+                <rect
+                  x={lockEndX}
+                  y={topPad - 12}
+                  width={leftPad + boardWidth - lockEndX}
+                  height={height - topPad - bottomPad + 24}
+                  fill="rgba(7, 9, 14, 0.56)"
+                />
+              )}
+              <rect
+                x={lockStartX}
+                y={topPad - 12}
+                width={lockEndX - lockStartX}
+                height={height - topPad - bottomPad + 24}
+                fill="rgba(245, 158, 11, 0.04)"
+                stroke="rgba(245, 158, 11, 0.45)"
+                strokeWidth={1.5}
+                strokeDasharray="4 3"
+                rx={4}
+              />
+            </g>
+          )}
+
+          {/* Nut / Capo bar */}
+          <rect
+            x={leftPad - nutWidth / 2}
+            y={topPad - 12}
+            width={nutWidth}
+            height={height - topPad - bottomPad + 24}
+            rx={2}
+            fill={capo > 0 ? '#10b981' : '#d4d4d8'}
+          />
+          {capo > 0 && (
+            <text
+              x={leftPad}
+              y={topPad - 15}
+              textAnchor="middle"
+              className="fill-emerald-300 font-mono text-[9px] font-bold"
+            >
+              CAPO {capo}
+            </text>
+          )}
+
+          {/* Fret wires & numbers */}
+          {Array.from({ length: totalFrets }, (_, i) => i + 1).map((fret) => {
+            const x = getFretX(fret)
+            const centerX = getDotX(fret)
+            const midY = topPad + stringSpacing * 2.5
+            const isFretInLock = isLocked && fret >= rangeMin && fret <= rangeMax
+            return (
+              <g key={`fret-${fret}`}>
+                <line
+                  x1={x}
+                  y1={topPad - 12}
+                  x2={x}
+                  y2={height - bottomPad + 12}
+                  stroke="rgba(255,255,255,0.14)"
+                  strokeWidth={fret === 12 ? 2.2 : 1.3}
+                />
+                {INLAY_FRETS.has(fret) && (
+                  <circle cx={centerX} cy={midY} r={4} fill="rgba(255,255,255,0.09)" />
+                )}
+                {fret === 12 && (
+                  <>
+                    <circle
+                      cx={centerX}
+                      cy={topPad + stringSpacing * 1.5}
+                      r={4}
+                      fill="rgba(255,255,255,0.12)"
+                    />
+                    <circle
+                      cx={centerX}
+                      cy={topPad + stringSpacing * 3.5}
+                      r={4}
+                      fill="rgba(255,255,255,0.12)"
+                    />
+                  </>
+                )}
+                <text
+                  x={centerX}
+                  y={height - 6}
+                  textAnchor="middle"
+                  className={`font-mono text-[10px] ${
+                    isFretInLock ? 'fill-amber-300 font-semibold' : 'fill-zinc-500'
+                  }`}
+                >
+                  {fret}
+                </text>
+              </g>
+            )
+          })}
+
+          <text
+            x={leftPad - 18}
+            y={height - 6}
+            textAnchor="middle"
+            className={`font-mono text-[10px] ${
+              isLocked && rangeMin === 0
+                ? 'fill-amber-300 font-semibold'
+                : 'fill-zinc-500'
+            }`}
+          >
+            0
+          </text>
+
+          {/* Strings (6 low to 1 high) */}
+          {tuning.names.map((name, stringIdx) => {
+            const y = getStringY(stringIdx)
+            const thickness = 2.4 - stringIdx * 0.28
+            const isMuted = isReverseMode
+              ? reverseFrets[stringIdx] === null
+              : effectiveViewMode === 'voicing' &&
+                activeVoicing !== null &&
+                activeVoicing.frets[stringIdx] === null
+
+            return (
+              <g key={`string-${stringIdx}`}>
+                <line
+                  x1={leftPad}
+                  y1={y}
+                  x2={width - rightPad}
+                  y2={y}
+                  stroke={
+                    isMuted
+                      ? 'rgba(255,255,255,0.14)'
+                      : 'rgba(228,228,231,0.34)'
+                  }
+                  strokeWidth={thickness}
+                />
+                <text
+                  x={16}
+                  y={y + 3.5}
+                  textAnchor="middle"
+                  className={`font-mono text-[11px] font-semibold ${
+                    capo > 0 && capoPitchMode === 'sounding'
+                      ? 'fill-emerald-300'
+                      : 'fill-zinc-400'
+                  }`}
+                >
+                  {capo > 0 && capoPitchMode === 'sounding'
+                    ? spellMidiNote(tuning.midi[stringIdx] + capo, [], preferFlats)
+                    : name}
+                </text>
+                {!isReverseMode && isMuted && (
+                  <text
+                    x={leftPad - 18}
+                    y={y + 4}
+                    textAnchor="middle"
+                    className="fill-rose-400/80 font-mono text-xs font-bold"
+                  >
+                    ×
+                  </text>
+                )}
+              </g>
+            )
+          })}
+
+          {/* Barre indicator in Voicing Mode */}
+          {!isReverseMode &&
+            effectiveViewMode === 'voicing' &&
+            activeVoicing &&
+            activeVoicing.barres.map((barreFret) => {
+              const stringsOnBarre = activeVoicing.frets
+                .map((f, idx) => (f === barreFret ? idx : -1))
+                .filter((idx) => idx !== -1)
+              if (stringsOnBarre.length < 2) return null
+              const minStr = Math.min(...stringsOnBarre)
+              const maxStr = Math.max(...stringsOnBarre)
+              const yTop = getStringY(maxStr)
+              const yBottom = getStringY(minStr)
+              const cx = getDotX(barreFret)
+              return (
+                <rect
+                  key={`barre-${barreFret}`}
+                  x={cx - 9}
+                  y={yTop - 9}
+                  width={18}
+                  height={yBottom - yTop + 18}
+                  rx={9}
+                  fill="rgba(56, 189, 248, 0.18)"
+                  stroke="rgba(56, 189, 248, 0.45)"
+                  strokeWidth={1.4}
+                />
+              )
+            })}
+
+          {/* Interactive Fret Cells + Note Dots */}
+          {tuning.midi.map((openMidi, stringIdx) => {
+            const y = getStringY(stringIdx)
+            return Array.from({ length: totalFrets + 1 }, (_, fret) => {
+              const shapeMidi = openMidi + fret
+              const chroma = ((shapeMidi % 12) + 12) % 12
+              const cx = getDotX(fret)
+
+              const isReverseHit = isReverseMode && reverseFrets[stringIdx] === fret
+
+              const scaleDegree = isScaleMode
+                ? scaleMap.shapeChromaToDegree.get(chroma)
+                : undefined
+              const isScaleMapHit = isScaleMode && scaleDegree !== undefined
+              const isScaleMapRoot =
+                isScaleMapHit && chroma === scaleMap.shapeRootChroma
+              const isScaleCharacteristic =
+                isScaleMapHit && scaleMap.characteristicShapeChromas.has(chroma)
+
+              const isVoicingHit =
+                !isReverseMode &&
+                !isScaleMode &&
+                effectiveViewMode === 'voicing' &&
+                activeVoicing !== null &&
+                activeVoicing.frets[stringIdx] === fret
+
+              const inRange = fret >= rangeMin && fret <= rangeMax
+              const isChordTone = shapeChordChromas.includes(chroma)
+              const isAllTonesHit =
+                !isReverseMode &&
+                !isScaleMode &&
+                effectiveViewMode === 'allTones' &&
+                isChordTone &&
+                inRange
+
+              const isScaleChordSafe =
+                isScaleMapHit && highlightChordInScale && isChordTone
+
+              const isHighlighted =
+                isReverseHit || isScaleMapHit || isVoicingHit || isAllTonesHit
+              const isRoot = isScaleMode
+                ? isScaleMapRoot
+                : !isReverseMode && chroma === rootChroma
+              const isOutsideTension =
+                !isReverseMode &&
+                !isScaleMode &&
+                isHighlighted &&
+                isOutsideTensionChroma(chroma)
+              const isScaleTone =
+                !isScaleMode &&
+                showScaleOverlay &&
+                !isHighlighted &&
+                shapeScaleChromas.includes(chroma)
+
+              const displayMidi =
+                capo > 0 && capoPitchMode === 'sounding'
+                  ? shapeMidi + capo
+                  : shapeMidi
+              const noteName = spellMidiNote(
+                displayMidi,
+                isScaleMode
+                  ? scaleMap.soundingNotes
+                  : capo > 0 && capoPitchMode === 'sounding'
+                    ? []
+                    : preferredSpellingNotes,
+                preferFlats,
+              )
+              const degreeLabel = isScaleMode
+                ? (scaleDegree ?? '')
+                : getDegreeForChroma(chroma)
+              const displayLabel =
+                !isReverseMode && labelMode === 'degree' && degreeLabel
+                  ? degreeLabel
+                  : noteName
+              const isPulsing = pulsingKey === `${stringIdx}-${fret}`
+
+              const hitX = fret === 0 ? leftPad - 32 : getFretX(fret - 1) + 2
+              const hitW = fret === 0 ? 28 : fretWidth - 4
+
+              const dotFill = isReverseHit
+                ? fret === 0
+                  ? '#0b0d12'
+                  : '#22d3ee'
+                : isScaleMapHit
+                  ? fret === 0
+                    ? '#0b0d12'
+                    : isScaleMapRoot
+                      ? '#f59e0b'
+                      : isScaleCharacteristic
+                        ? '#f43f5e'
+                        : '#8b5cf6'
+                  : fret === 0
+                    ? '#0b0d12'
+                    : isOutsideTension
+                      ? '#f43f5e'
+                      : isRoot
+                        ? '#f59e0b'
+                        : activeVoicing?.type === 'drop2' &&
+                            effectiveViewMode === 'voicing'
+                          ? '#d946ef'
+                          : '#0ea5e9'
+
+              const dotStroke = isReverseHit
+                ? '#67e8f9'
+                : isScaleMapHit
+                  ? isScaleMapRoot
+                    ? '#fcd34d'
+                    : isScaleCharacteristic
+                      ? '#fda4af'
+                      : '#c4b5fd'
+                  : isOutsideTension
+                    ? '#fda4af'
+                    : isRoot
+                      ? '#fcd34d'
+                      : activeVoicing?.type === 'drop2' &&
+                          effectiveViewMode === 'voicing'
+                        ? '#f0abfc'
+                        : '#7dd3fc'
+
+              const dotOpacity = isScaleMapHit && isLocked && !inRange ? 0.22 : 1
+
+              return (
+                <g
+                  key={`cell-${stringIdx}-${fret}`}
+                  onClick={() => handleFretClick(stringIdx, fret, shapeMidi)}
+                  className="cursor-pointer group"
+                >
+                  <rect
+                    x={hitX}
+                    y={y - stringSpacing / 2}
+                    width={hitW}
+                    height={stringSpacing}
+                    fill="transparent"
+                  />
+
+                  {!isHighlighted && !isScaleTone && (
+                    <circle
+                      cx={cx}
+                      cy={y}
+                      r={9}
+                      className={`transition ${
+                        isReverseMode
+                          ? 'fill-cyan-400/0 group-hover:fill-cyan-400/25'
+                          : 'fill-white/0 group-hover:fill-white/10'
+                      }`}
+                    />
+                  )}
+
+                  {isScaleTone && (
+                    <g opacity={inRange ? 0.85 : 0.25}>
+                      <circle
+                        cx={cx}
+                        cy={y}
+                        r={9}
+                        fill="#1e1b2e"
+                        stroke="rgba(167, 139, 250, 0.45)"
+                        strokeWidth={1.1}
+                      />
+                      <text
+                        x={cx}
+                        y={y + 3}
+                        textAnchor="middle"
+                        className="fill-violet-300/80 font-mono text-[8.5px] font-medium"
+                      >
+                        {noteName}
+                      </text>
+                    </g>
+                  )}
+
+                  {isHighlighted && (
+                    <g opacity={dotOpacity}>
+                      {isScaleChordSafe && (
+                        <circle
+                          cx={cx}
+                          cy={y}
+                          r={14.5}
+                          fill="none"
+                          stroke="#34d399"
+                          strokeWidth={1.8}
+                        />
+                      )}
+                      {isOutsideTension && (
+                        <circle
+                          cx={cx}
+                          cy={y}
+                          r={14}
+                          fill="none"
+                          stroke="#fb7185"
+                          strokeWidth={1.4}
+                          strokeDasharray="3 2"
+                        />
+                      )}
+                      {isPulsing && (
+                        <circle
+                          cx={cx}
+                          cy={y}
+                          r={16}
+                          fill="none"
+                          stroke={isRoot ? '#fbbf24' : '#38bdf8'}
+                          strokeWidth={2}
+                          opacity={0.7}
+                        />
+                      )}
+                      <circle
+                        cx={cx}
+                        cy={y}
+                        r={11}
+                        fill={dotFill}
+                        stroke={dotStroke}
+                        strokeWidth={fret === 0 ? 2 : 1.4}
+                      />
+                      <text
+                        x={cx}
+                        y={y + 3.5}
+                        textAnchor="middle"
+                        className={`font-mono text-[10px] font-bold ${
+                          fret === 0
+                            ? isReverseHit
+                              ? 'fill-cyan-300'
+                              : isOutsideTension || isScaleCharacteristic
+                                ? 'fill-rose-300'
+                                : isRoot
+                                  ? 'fill-amber-300'
+                                  : isScaleMapHit
+                                    ? 'fill-violet-300'
+                                    : 'fill-sky-300'
+                            : isScaleMapHit && !isRoot
+                              ? 'fill-zinc-50'
+                              : 'fill-zinc-950'
+                        }`}
+                      >
+                        {displayLabel}
+                      </text>
+                    </g>
+                  )}
+
+                  {isPulsing && !isHighlighted && (
+                    <g>
+                      <circle
+                        cx={cx}
+                        cy={y}
+                        r={11}
+                        fill="rgba(255,255,255,0.18)"
+                        stroke="rgba(255,255,255,0.6)"
+                        strokeWidth={1.4}
+                      />
+                      <text
+                        x={cx}
+                        y={y + 3.5}
+                        textAnchor="middle"
+                        className="fill-zinc-100 font-mono text-[9.5px] font-semibold"
+                      >
+                        {Note.fromMidi(displayMidi).replace(/\d+$/, '')}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              )
+            })
+          })}
+        </svg>
+      </div>
+
+      {/* Footer Hint */}
+      {isReverseMode && (
+        <div className="mt-2 text-[11px] text-zinc-400">{t.reverseHint}</div>
+      )}
+    </section>
+  )
+}

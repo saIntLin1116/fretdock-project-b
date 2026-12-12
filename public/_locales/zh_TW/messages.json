@@ -1,0 +1,11 @@
+{
+  "appName": {
+    "message": "FretDock — 編曲和弦速查與互動吉他指板工作室"
+  },
+  "appShortName": {
+    "message": "FretDock"
+  },
+  "appDesc": {
+    "message": "專為吉他手與編曲人打造的側邊欄工具：順階與調外代理和弦、Drop 2 固定把位、指板反查、8 種刷弦節奏與一鍵匯出 MIDI。"
+  }
+}
