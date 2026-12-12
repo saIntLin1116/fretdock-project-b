@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   Bookmark,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Gauge,
   Hand,
   Loader2,
@@ -12,6 +14,7 @@ import {
   Radio,
   Repeat,
   RotateCcw,
+  Square,
   Timer,
   Trash2,
   Volume2,
@@ -54,7 +57,11 @@ interface YouTubePracticeProps {
   savedLoops?: SavedVideoLoop[]
   onSaveLoop?: (loop: SavedVideoLoop) => void
   onDeleteLoop?: (id: string) => void
-  onImportToStudio: (chords: ImportedStudioChord[], bpm: number) => void
+  studioIsPlaying?: boolean
+  studioPlayingIndex?: number | null
+  studioPlayingSymbol?: string | null
+  onImportToStudio: (chords: ImportedStudioChord[], bpm: number, autoPlay?: boolean) => void
+  onToggleStudioPlay?: () => void
   onAuditionChord: (symbol: string) => void
 }
 
@@ -252,6 +259,7 @@ function loadLoops(): SavedVideoLoop[] {
 interface ParsedChordEvent {
   symbol: string
   beats: number
+  barNumber: number
   startBeat: number
   endBeat: number
 }
@@ -357,9 +365,11 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
   let cursor = 0
   return rawItems.map((item) => {
     const rounded = Math.round(item.beats * 100) / 100
+    const barNumber = Math.floor(cursor / safeBarBeats + 1e-6) + 1
     const ev: ParsedChordEvent = {
       symbol: item.symbol,
       beats: rounded,
+      barNumber,
       startBeat: cursor,
       endBeat: cursor + rounded,
     }
@@ -377,7 +387,11 @@ export function YouTubePractice({
   savedLoops: externalSavedLoops,
   onSaveLoop,
   onDeleteLoop,
+  studioIsPlaying = false,
+  studioPlayingIndex = null,
+  studioPlayingSymbol = null,
   onImportToStudio,
+  onToggleStudioPlay,
   onAuditionChord,
 }: YouTubePracticeProps) {
   const isZh = lang === 'zh'
@@ -1001,6 +1015,20 @@ export function YouTubePractice({
     setLoopName('')
   }
 
+  const [showChordDiagram, setShowChordDiagram] = useState(true)
+
+  const parsedBars = useMemo(() => {
+    const groups = new Map<number, { event: ParsedChordEvent; globalIdx: number }[]>()
+    parsedChords.forEach((event, globalIdx) => {
+      const list = groups.get(event.barNumber) ?? []
+      list.push({ event, globalIdx })
+      groups.set(event.barNumber, list)
+    })
+    return Array.from(groups.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([barNumber, items]) => ({ barNumber, items }))
+  }, [parsedChords])
+
   // Active synced chord index inside A-B loop (weighted by per-chord beat durations)
   const activeChordIdx = useMemo(() => {
     if (parsedChords.length === 0 || totalChordBeats <= 0) return -1
@@ -1016,17 +1044,26 @@ export function YouTubePractice({
     return -1
   }, [parsedChords, totalChordBeats, pointA, pointB, currentTime])
 
+  const effectiveActiveChordIdx =
+    studioIsPlaying && studioPlayingIndex !== null && studioPlayingIndex >= 0
+      ? studioPlayingIndex
+      : activeChordIdx
+
   const videoLoops = savedLoops.filter((l) => l.videoId === videoId)
 
-  // Live Chord Diagram Preview (follows A-B loop active chord, or user-clicked chord pill)
+  // Live Chord Diagram Preview (follows bottom ProgressionBar, A-B loop, or clicked chord)
   const previewChordIdx =
-    activeChordIdx >= 0
-      ? activeChordIdx
+    effectiveActiveChordIdx >= 0 && effectiveActiveChordIdx < parsedChords.length
+      ? effectiveActiveChordIdx
       : parsedChords.length > 0
         ? Math.min(selectedChordIdx, parsedChords.length - 1)
         : -1
   const previewChordSymbol =
-    previewChordIdx >= 0 ? parsedChords[previewChordIdx].symbol : null
+    studioIsPlaying && studioPlayingSymbol
+      ? studioPlayingSymbol
+      : previewChordIdx >= 0
+        ? parsedChords[previewChordIdx].symbol
+        : null
 
   const previewData = useMemo(() => {
     if (!previewChordSymbol) return null
@@ -1532,45 +1569,69 @@ export function YouTubePractice({
           </p>
         </div>
 
-        {/* Live Synced Chord Pills */}
-        {parsedChords.length > 0 && (
-          <div className="flex flex-wrap gap-1.5">
-            {parsedChords.map((item, idx) => {
-              const isLoopActive = idx === activeChordIdx
-              const isSelected = activeChordIdx < 0 && idx === previewChordIdx
+        {/* Bar-Numbered Chord Chart Grid (syncs with both A-B loop & bottom ProgressionBar) */}
+        {parsedBars.length > 0 && (
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+            {parsedBars.map(({ barNumber, items }) => {
+              const barHasActive = items.some((it) => it.globalIdx === effectiveActiveChordIdx)
               return (
-                <button
-                  key={`${item.symbol}-${idx}`}
-                  type="button"
-                  onClick={() => {
-                    setSelectedChordIdx(idx)
-                    setPreviewVoicingIdx(0)
-                    onAuditionChord(item.symbol)
-                  }}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold transition ${
-                    isLoopActive
-                      ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200 shadow-[0_0_14px_-3px_rgba(16,185,129,0.8)]'
-                      : isSelected
-                        ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
-                        : 'border-white/[0.08] bg-[#0b0d12] text-zinc-200 hover:border-amber-400/50 hover:text-amber-200'
+                <div
+                  key={`bar-${barNumber}`}
+                  className={`rounded-xl border p-1.5 transition ${
+                    barHasActive
+                      ? 'border-emerald-400/70 bg-emerald-500/10 shadow-[0_0_16px_-6px_rgba(16,185,129,0.7)]'
+                      : 'border-white/[0.08] bg-[#0b0d12]'
                   }`}
                 >
-                  <span>{item.symbol}</span>
-                  {hasVariedChordBeats && (
-                    <span className="rounded bg-white/10 px-1 text-[9.5px] font-normal text-zinc-400">
-                      {item.beats}b
-                    </span>
-                  )}
-                </button>
+                  <div className="mb-1 flex items-center justify-between px-0.5 text-[9.5px] font-mono text-zinc-500">
+                    <span>{isZh ? `第 ${barNumber} 小節` : `Bar ${barNumber}`}</span>
+                    {items.length > 1 && (
+                      <span className="text-[9px] text-zinc-600">{items.length} chords</span>
+                    )}
+                  </div>
+                  <div className="flex items-stretch gap-1">
+                    {items.map(({ event, globalIdx }) => {
+                      const isLiveActive = globalIdx === effectiveActiveChordIdx
+                      const isSelected =
+                        effectiveActiveChordIdx < 0 && globalIdx === previewChordIdx
+                      return (
+                        <button
+                          key={`${event.symbol}-${globalIdx}`}
+                          type="button"
+                          style={{ flexGrow: Math.max(1, event.beats) }}
+                          onClick={() => {
+                            setSelectedChordIdx(globalIdx)
+                            setPreviewVoicingIdx(0)
+                            onAuditionChord(event.symbol)
+                          }}
+                          className={`flex min-w-0 flex-1 flex-col items-center justify-center rounded-lg border px-1.5 py-1.5 font-mono text-xs font-bold transition ${
+                            isLiveActive
+                              ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                              : isSelected
+                                ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
+                                : 'border-white/[0.06] bg-[#12151e] text-zinc-200 hover:border-amber-400/50 hover:text-amber-200'
+                          }`}
+                        >
+                          <span className="truncate">{event.symbol}</span>
+                          {(hasVariedChordBeats || items.length > 1) && (
+                            <span className="text-[9px] font-normal text-zinc-400">
+                              {event.beats}b
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
               )
             })}
           </div>
         )}
 
-        {/* Live Vertical Chord Diagram Preview (syncs with clicked chord & A-B loop playback) */}
+        {/* Live Vertical Chord Diagram Preview (collapsible; syncs with ProgressionBar & A-B loop) */}
         {previewChordSymbol && previewData && (
           <div className="rounded-xl border border-white/[0.08] bg-[#0b0d12] p-2.5">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+            <div className={`flex flex-wrap items-center justify-between gap-1.5 ${showChordDiagram ? 'mb-2' : ''}`}>
               <div className="flex items-center gap-1.5">
                 <span className="font-mono text-sm font-bold text-amber-300">
                   {previewChordSymbol}
@@ -1580,15 +1641,20 @@ export function YouTubePractice({
                     Capo {capo} → {previewData.shapeSym}
                   </span>
                 )}
-                {activeChordIdx >= 0 && (
+                {studioIsPlaying && (
                   <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                    {isZh ? '循環同步' : 'Synced'}
+                    {isZh ? '草稿條同步' : 'Studio Sync'}
+                  </span>
+                )}
+                {!studioIsPlaying && activeChordIdx >= 0 && (
+                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    {isZh ? '循環同步' : 'Loop Sync'}
                   </span>
                 )}
               </div>
 
               <div className="flex items-center gap-1">
-                {previewData.voicings.length > 1 && (
+                {showChordDiagram && previewData.voicings.length > 1 && (
                   <div className="inline-flex items-center rounded-md border border-white/[0.08] bg-[#12151e] p-0.5 font-mono text-[10.5px] text-zinc-300">
                     <button
                       type="button"
@@ -1621,20 +1687,22 @@ export function YouTubePractice({
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPreviewDrop2((v) => !v)
-                    setPreviewVoicingIdx(0)
-                  }}
-                  className={`rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition ${
-                    previewDrop2
-                      ? 'border-fuchsia-400/60 bg-fuchsia-500/20 text-fuchsia-200'
-                      : 'border-white/[0.08] bg-[#12151e] text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  Drop 2
-                </button>
+                {showChordDiagram && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewDrop2((v) => !v)
+                      setPreviewVoicingIdx(0)
+                    }}
+                    className={`rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                      previewDrop2
+                        ? 'border-fuchsia-400/60 bg-fuchsia-500/20 text-fuchsia-200'
+                        : 'border-white/[0.08] bg-[#12151e] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Drop 2
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -1652,58 +1720,119 @@ export function YouTubePractice({
                   <Volume2 className="h-3 w-3" />
                   {isZh ? '試聽' : 'Strum'}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowChordDiagram((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#12151e] px-2 py-0.5 text-[10.5px] font-medium text-zinc-300 transition hover:border-white/20 hover:text-white"
+                  title={
+                    showChordDiagram
+                      ? isZh
+                        ? '收起指型預覽'
+                        : 'Collapse chord diagram'
+                      : isZh
+                        ? '展開指型預覽'
+                        : 'Expand chord diagram'
+                  }
+                >
+                  {showChordDiagram ? (
+                    <>
+                      <ChevronUp className="h-3 w-3" />
+                      {isZh ? '收起指型' : 'Hide'}
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="h-3 w-3" />
+                      {isZh ? '展開指型' : 'Diagram'}
+                    </>
+                  )}
+                </button>
               </div>
             </div>
 
-            {previewData.activeVoicing ? (
-              <div className="mx-auto max-w-[240px]">
-                <VerticalChordBox
-                  voicing={previewData.activeVoicing}
-                  tuningMidi={previewData.tuning.midi}
-                  tuningNames={previewData.tuning.names}
-                  chordNotes={previewData.info.notes}
-                  chordChromas={previewData.info.chromas}
-                  chordDegreeLabels={previewData.info.degreeLabels}
-                  soundingScaleChromas={previewData.info.chromas}
-                  capo={capo}
-                  preferFlats={preferFlats}
-                  labelMode="note"
-                  onPlayNote={(midi) => void audioEngine.playNote(midi)}
-                />
-              </div>
-            ) : (
-              <p className="py-3 text-center text-[11px] text-zinc-500">
-                {previewDrop2
-                  ? isZh
-                    ? '此和弦無 Drop 2 指型（三和弦請關閉 Drop 2）'
-                    : 'No Drop 2 voicing for this triad — toggle Drop 2 off'
-                  : isZh
-                    ? '暫無可用指型'
-                    : 'No voicing available'}
-              </p>
+            {showChordDiagram && (
+              previewData.activeVoicing ? (
+                <div className="mx-auto max-w-[240px]">
+                  <VerticalChordBox
+                    voicing={previewData.activeVoicing}
+                    tuningMidi={previewData.tuning.midi}
+                    tuningNames={previewData.tuning.names}
+                    chordNotes={previewData.info.notes}
+                    chordChromas={previewData.info.chromas}
+                    chordDegreeLabels={previewData.info.degreeLabels}
+                    soundingScaleChromas={previewData.info.chromas}
+                    capo={capo}
+                    preferFlats={preferFlats}
+                    labelMode="note"
+                    onPlayNote={(midi) => void audioEngine.playNote(midi)}
+                  />
+                </div>
+              ) : (
+                <p className="py-3 text-center text-[11px] text-zinc-500">
+                  {previewDrop2
+                    ? isZh
+                      ? '此和弦無 Drop 2 指型（三和弦請關閉 Drop 2）'
+                      : 'No Drop 2 voicing for this triad — toggle Drop 2 off'
+                    : isZh
+                      ? '暫無可用指型'
+                      : 'No voicing available'}
+                </p>
+              )
             )}
           </div>
         )}
 
-        {/* One-Click Send to Chord Studio to Reharmonize! */}
-        <button
-          type="button"
-          disabled={parsedChords.length === 0}
-          onClick={() =>
-            onImportToStudio(
-              parsedChords.map((c) => ({ symbol: c.symbol, beats: c.beats })),
-              songBpm,
-            )
-          }
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 px-3.5 py-2 text-xs font-bold text-zinc-950 shadow-lg transition hover:brightness-110 disabled:opacity-40"
-        >
-          <span>
-            {isZh
-              ? '一鍵匯入草稿條（套用代理和弦／Drop 2 改編）'
-              : 'Send to Chord Studio (Reharmonize & Drop 2)'}
-          </span>
-          <ArrowRight className="h-3.5 w-3.5" />
-        </button>
+        {/* One-Click Play with Bottom ProgressionBar (works without YouTube) or Send to Studio */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            disabled={parsedChords.length === 0 && !studioIsPlaying}
+            onClick={() => {
+              if (studioIsPlaying && onToggleStudioPlay) {
+                onToggleStudioPlay()
+              } else {
+                onImportToStudio(
+                  parsedChords.map((c) => ({ symbol: c.symbol, beats: c.beats })),
+                  songBpm,
+                  true,
+                )
+              }
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold shadow-lg transition disabled:opacity-40 ${
+              studioIsPlaying
+                ? 'border border-rose-400/50 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                : 'bg-emerald-500 text-zinc-950 hover:bg-emerald-400'
+            }`}
+          >
+            {studioIsPlaying ? (
+              <>
+                <Square className="h-3.5 w-3.5 fill-current" />
+                <span>{isZh ? '停止草稿條播放' : 'Stop Progression'}</span>
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>{isZh ? '免影片・送入草稿條播放' : 'Play via Progression Bar'}</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={parsedChords.length === 0}
+            onClick={() =>
+              onImportToStudio(
+                parsedChords.map((c) => ({ symbol: c.symbol, beats: c.beats })),
+                songBpm,
+                false,
+              )
+            }
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 px-3 py-2 text-xs font-bold text-zinc-950 shadow-lg transition hover:brightness-110 disabled:opacity-40"
+          >
+            <span>{isZh ? '僅匯入下方草稿條' : 'Load to Progression Bar'}</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
 
         {/* Save Current A-B Loop */}
         <div className="mt-1 border-t border-white/[0.06] pt-3">

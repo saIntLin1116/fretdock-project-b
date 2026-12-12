@@ -2507,10 +2507,16 @@ export default function App() {
               savedLoops={youtubeLoops}
               onSaveLoop={handleSaveYoutubeLoop}
               onDeleteLoop={handleDeleteYoutubeLoop}
+              studioIsPlaying={isPlaying}
+              studioPlayingIndex={playingIndex}
+              studioPlayingSymbol={
+                playingIndex !== null ? progression[playingIndex]?.symbol ?? null : null
+              }
+              onToggleStudioPlay={() => setIsPlaying((p) => !p)}
               onAuditionChord={(sym) =>
                 void audioEngine.strumChord(getSoundingMidiNotes(sym, 0))
               }
-              onImportToStudio={(chords, importedBpm) => {
+              onImportToStudio={(chords, importedBpm, autoPlay = false) => {
                 stopPlayback()
                 setBpm(importedBpm)
                 const nextSlots: ProgressionSlot[] = chords
@@ -2527,6 +2533,9 @@ export default function App() {
                 setSectionA(nextSlots)
                 setActiveSection('A')
                 setShowProgression(true)
+                if (autoPlay && nextSlots.length > 0) {
+                  setTimeout(() => setIsPlaying(true), 60)
+                }
               }}
             />
           </div>
