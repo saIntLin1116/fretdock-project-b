@@ -264,12 +264,29 @@ interface ParsedChordEvent {
   endBeat: number
 }
 
+function normalizeChordCase(raw: string): string {
+  const s = raw.trim()
+  if (!s) return s
+  // Capitalize root letter (a-g -> A-G) and optional slash bass note (/a-g -> /A-G)
+  // while preserving quality suffixes (m, maj7, dim, sus4, b5, #9, etc.)
+  const slashIdx = s.indexOf('/')
+  const capitalizeRoot = (part: string) =>
+    part.length > 0 && /^[a-g]/.test(part)
+      ? part[0].toUpperCase() + part.slice(1)
+      : part
+  if (slashIdx > 0) {
+    return `${capitalizeRoot(s.slice(0, slashIdx))}/${capitalizeRoot(s.slice(slashIdx + 1))}`
+  }
+  return capitalizeRoot(s)
+}
+
 /**
  * Parses flexible chord timelines:
  * - Bar-based (`|`): `| Cmaj7 | Am7 D7 | Gmaj7 |` -> 1 chord/bar = barBeats, 2 chords/bar = barBeats/2 each
  * - Beat holds (`.` or `-`): `| Am7 . . D7 |` -> Am7 gets 3 beats, D7 gets 1 beat
  * - Explicit beats (`:N` or `(N)`): `Cmaj7:4 Am7:2 D7:2` or `G(3) D(1)`
  * - Plain space-separated: `Am7 Dm7 G7 Cmaj7` -> equal barBeats per chord
+ * - Automatically normalizes lowercase roots (`am7` -> `Am7`, `g/b` -> `G/B`).
  */
 function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
   const safeBarBeats = barBeats === 3 ? 3 : 4
@@ -283,7 +300,7 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
     if (!clean) return null
     const colonMatch = clean.match(/^(.+?):(\d+(?:\.\d+)?)$/)
     if (colonMatch) {
-      const sym = colonMatch[1].trim()
+      const sym = normalizeChordCase(colonMatch[1])
       const b = Number(colonMatch[2])
       if (sym && getChordInfo(sym).notes.length > 0 && Number.isFinite(b) && b > 0) {
         return { symbol: sym, explicitBeats: Math.min(16, Math.max(0.5, b)) }
@@ -291,14 +308,15 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
     }
     const parenMatch = clean.match(/^(.+?)\((\d+(?:\.\d+)?)\)$/)
     if (parenMatch) {
-      const sym = parenMatch[1].trim()
+      const sym = normalizeChordCase(parenMatch[1])
       const b = Number(parenMatch[2])
       if (sym && getChordInfo(sym).notes.length > 0 && Number.isFinite(b) && b > 0) {
         return { symbol: sym, explicitBeats: Math.min(16, Math.max(0.5, b)) }
       }
     }
-    if (getChordInfo(clean).notes.length > 0) {
-      return { symbol: clean }
+    const normalized = normalizeChordCase(clean)
+    if (getChordInfo(normalized).notes.length > 0) {
+      return { symbol: normalized }
     }
     return null
   }
@@ -1016,6 +1034,7 @@ export function YouTubePractice({
   }
 
   const [showChordDiagram, setShowChordDiagram] = useState(true)
+  const [showVideoPanel, setShowVideoPanel] = useState(true)
 
   const parsedBars = useMemo(() => {
     const groups = new Map<number, { event: ParsedChordEvent; globalIdx: number }[]>()
@@ -1088,8 +1107,14 @@ export function YouTubePractice({
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      {/* Left: Video Player + A-B Loop & Speed Controls */}
-      <section className="lg:col-span-7 rounded-2xl border border-white/[0.08] bg-[#12151e] p-3.5 shadow-xl">
+      {/* Left: Video Player + A-B Loop & Speed Controls (collapsible so pure chord-chart mode gets full width) */}
+      <section
+        className={
+          showVideoPanel
+            ? 'lg:col-span-7 rounded-2xl border border-white/[0.08] bg-[#12151e] p-3.5 shadow-xl'
+            : 'hidden'
+        }
+      >
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.06]">
           <div className="flex items-center gap-2">
             <Youtube className="h-4 w-4 text-rose-400" />
@@ -1101,25 +1126,36 @@ export function YouTubePractice({
             </span>
           </div>
 
-          <form onSubmit={handleLoadUrl} className="flex flex-1 sm:flex-initial items-center gap-1.5">
-            <input
-              type="text"
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              placeholder={
-                isZh
-                  ? '貼上 YouTube 網址或影片 ID...'
-                  : 'Paste YouTube URL or video ID...'
-              }
-              className="w-full sm:w-64 rounded-lg border border-white/[0.1] bg-[#0b0d12] px-2.5 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
-            />
+          <div className="flex flex-1 sm:flex-initial items-center gap-1.5">
+            <form onSubmit={handleLoadUrl} className="flex flex-1 sm:flex-initial items-center gap-1.5">
+              <input
+                type="text"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder={
+                  isZh
+                    ? '貼上 YouTube 網址或影片 ID...'
+                    : 'Paste YouTube URL or video ID...'
+                }
+                className="w-full sm:w-56 rounded-lg border border-white/[0.1] bg-[#0b0d12] px-2.5 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+              >
+                {isZh ? '載入' : 'Load'}
+              </button>
+            </form>
             <button
-              type="submit"
-              className="rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+              type="button"
+              onClick={() => setShowVideoPanel(false)}
+              title={isZh ? '隱藏 YouTube 影片區，專注檢視和弦小節譜' : 'Hide YouTube video panel'}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/[0.1] bg-[#0b0d12] px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-white/25 hover:text-white"
             >
-              {isZh ? '載入' : 'Load'}
+              <ChevronUp className="h-3.5 w-3.5" />
+              <span>{isZh ? '隱藏影片' : 'Hide Video'}</span>
             </button>
-          </form>
+          </div>
         </div>
 
         {/* Recently Played Songs Quick Switcher */}
@@ -1498,13 +1534,27 @@ export function YouTubePractice({
       </section>
 
       {/* Right: Chord Timeline Sync + Send to Studio Reharmonizer + Saved Loops */}
-      <section className="lg:col-span-5 flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#12151e] p-3.5 shadow-xl">
-        <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
+      <section
+        className={`${
+          showVideoPanel ? 'lg:col-span-5' : 'lg:col-span-12'
+        } flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#12151e] p-3.5 shadow-xl`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
           <div className="flex items-center gap-2">
             <Music2 className="h-4 w-4 text-amber-400" />
             <h3 className="text-sm font-bold text-zinc-100">
               {isZh ? '和弦筆記與同步改編' : 'Chord Notes & Sync Reharmonize'}
             </h3>
+            {!showVideoPanel && (
+              <button
+                type="button"
+                onClick={() => setShowVideoPanel(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-200 transition hover:bg-rose-500/25"
+              >
+                <Youtube className="h-3.5 w-3.5" />
+                <span>{isZh ? '顯示 YouTube 影片' : 'Show YouTube'}</span>
+              </button>
+            )}
           </div>
           <div className="flex items-center gap-1.5">
             <span className="text-[11px] font-medium text-amber-300/90">

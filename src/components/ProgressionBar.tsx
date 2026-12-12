@@ -427,6 +427,47 @@ export function ProgressionBar({
             />
             <span className="w-7 text-right font-mono font-semibold text-amber-300">{bpm}</span>
           </div>
+          {/* Always-visible Metronome Toggle */}
+          <Tooltip
+            title={
+              metronomeEnabled
+                ? lang === 'zh'
+                  ? '節拍器：已開啟'
+                  : 'Metronome: ON'
+                : lang === 'zh'
+                  ? '開啟節拍器'
+                  : 'Turn On Metronome'
+            }
+            desc={
+              lang === 'zh'
+                ? '播放草稿條時同步敲擊節拍器滴答聲。'
+                : 'Play a synchronized metronome click while looping the progression.'
+            }
+          >
+            <button
+              type="button"
+              onClick={onToggleMetronome}
+              aria-pressed={metronomeEnabled}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                metronomeEnabled
+                  ? 'border-cyan-400/75 bg-cyan-500/20 text-cyan-100 shadow-[0_0_12px_-3px_rgba(34,211,238,0.65)]'
+                  : 'border-white/[0.14] bg-[#141926] text-zinc-200 hover:border-cyan-400/50 hover:text-cyan-200'
+              }`}
+            >
+              <Timer className={`h-3.5 w-3.5 ${metronomeEnabled ? 'text-cyan-300' : 'text-zinc-400'}`} />
+              <span>
+                {lang === 'zh'
+                  ? metronomeEnabled
+                    ? '節拍器 開'
+                    : '節拍器'
+                  : metronomeEnabled
+                    ? 'Click ON'
+                    : 'Click'}
+              </span>
+            </button>
+          </Tooltip>
+
+          {/* Always-visible Sound On/Off Toggle */}
           <Tooltip
             title={
               mutePlayback
@@ -434,13 +475,13 @@ export function ProgressionBar({
                   ? '已靜音（純視覺跟播中）'
                   : 'Muted (Visual-Only Follow)'
                 : lang === 'zh'
-                  ? '靜音跟播模式'
-                  : 'Mute Playback (Visual Follow)'
+                  ? '播放聲音：已開啟（點擊靜音）'
+                  : 'Playback Sound: ON (Click to Mute)'
             }
             desc={
               lang === 'zh'
-                ? '開啟後播放進行條時不會發出任何聲音，只讓指板與和弦格跟著節拍跳動，適合配影片練琴。'
-                : 'Silence all chord/drum/bass audio during playback while the fretboard still follows the chords in time.'
+                ? '切換播放草稿條時是否發出吉他／鼓組／Bass 聲音；靜音時仍會讓指板與和弦格跟著節拍跳動。'
+                : 'Toggle all chord/drum/bass audio during playback while the fretboard still follows the chords in time.'
             }
           >
             <button
@@ -448,24 +489,28 @@ export function ProgressionBar({
               onClick={onToggleMutePlayback}
               aria-pressed={mutePlayback}
               aria-label={
-                lang === 'zh' ? '切換播放靜音（純視覺跟播）' : 'Toggle mute playback'
+                lang === 'zh' ? '切換播放聲音開關' : 'Toggle playback sound'
               }
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
                 mutePlayback
-                  ? 'border-amber-400/65 bg-amber-500/20 text-amber-200 shadow-[0_0_12px_-3px_rgba(245,158,11,0.6)]'
-                  : 'border-white/[0.08] bg-[#0b0d12] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                  ? 'border-rose-400/75 bg-rose-500/20 text-rose-100 shadow-[0_0_12px_-3px_rgba(244,63,94,0.6)]'
+                  : 'border-emerald-400/45 bg-emerald-500/15 text-emerald-100 hover:border-emerald-300/70 hover:bg-emerald-500/25'
               }`}
             >
               {mutePlayback ? (
-                <VolumeX className="h-3.5 w-3.5 text-amber-300" />
+                <VolumeX className="h-3.5 w-3.5 text-rose-300" />
               ) : (
-                <Volume2 className="h-3.5 w-3.5" />
+                <Volume2 className="h-3.5 w-3.5 text-emerald-300" />
               )}
-              {mutePlayback && (
-                <span className="hidden sm:inline text-[11px]">
-                  {lang === 'zh' ? '靜音' : 'Muted'}
-                </span>
-              )}
+              <span>
+                {lang === 'zh'
+                  ? mutePlayback
+                    ? '聲音 關'
+                    : '聲音 開'
+                  : mutePlayback
+                    ? 'Muted'
+                    : 'Sound ON'}
+              </span>
             </button>
           </Tooltip>
           <Tooltip
