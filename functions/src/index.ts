@@ -137,15 +137,25 @@ async function callGemini(
 
   for (const model of models) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        generationConfig: { temperature: 0.7, responseMimeType: 'application/json' },
-      }),
-    })
+    const sendGeminiReq = (disableThinking: boolean) =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          generationConfig: {
+            temperature: 0.7,
+            responseMimeType: 'application/json',
+            ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+          },
+        }),
+      })
+
+    let response = await sendGeminiReq(true)
+    if (response.status === 400) {
+      response = await sendGeminiReq(false)
+    }
 
     if (response.ok) {
       const json = (await response.json()) as {
