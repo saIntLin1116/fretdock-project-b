@@ -52,5 +52,5 @@
 - **理由與核心流程證據**：所有 15 項學生操作測試（含核心指板互動、草稿條伴奏與 MIDI 匯出、YouTube 練歌匯入、Google 登入與跨裝置 Firestore 同步、Gemini 雲端 AI 編曲教練與本地備援、手機 RWD）與 7 項技術檢核皆已實測通過；初次發現的 AI 額度／模型 404 與手機登入問題均已完成修正與重新部署。
 - **展示網址**：https://saintlin1116.github.io/fretdock-project-b/
 - **公開 Repo 與穩定版本備份**：https://github.com/saIntLin1116/fretdock-project-b（獨立公開 Repo，與既有 `main`／`feat/pro` 分支隔離）
-- **學生確認**：待確認
+- **學生確認**：已確認（2026-12-13）
 - **備註**：本驗收為課程展示與功能驗收，不等同正式商用環境之完整安全認證。
