@@ -65,6 +65,8 @@ const REDIRECT_FALLBACK_CODES = new Set([
   'auth/popup-blocked',
   'auth/operation-not-supported-in-this-environment',
   'auth/web-storage-unsupported',
+  'auth/internal-error',
+  'auth/network-request-failed',
 ])
 
 /**

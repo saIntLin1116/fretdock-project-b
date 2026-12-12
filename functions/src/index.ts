@@ -126,9 +126,10 @@ async function callGemini(
     new Set(
       [
         process.env.GEMINI_MODEL,
-        'gemini-2.5-flash-lite',
+        'gemini-3.8-flash',
+        'gemini-3.8-flash-lite',
+        'gemini-3.5-flash-lite',
         'gemini-2.5-flash',
-        'gemini-2.0-flash',
       ].filter((model): model is string => Boolean(model?.trim())),
     ),
   )
@@ -265,9 +266,11 @@ export const aiReharmonize = onRequest(
       }
     }
 
+    const errorSummary = errors.length > 0 ? errors.join(' | ') : 'NO_SERVER_KEY'
+    console.error('[aiReharmonize] fallback required:', errorSummary)
     response.status(503).json({
       fallbackRequired: true,
-      error: errors.length > 0 ? errors.join(' | ') : 'NO_SERVER_KEY',
+      error: errorSummary,
     })
   },
 )
