@@ -126,10 +126,10 @@ async function callGemini(
     new Set(
       [
         process.env.GEMINI_MODEL,
-        'gemini-3.8-flash',
         'gemini-3.8-flash-lite',
-        'gemini-3.5-flash-lite',
         'gemini-2.5-flash',
+        'gemini-3.8-flash',
+        'gemini-3.5-flash-lite',
       ].filter((model): model is string => Boolean(model?.trim())),
     ),
   )
@@ -137,27 +137,42 @@ async function callGemini(
 
   for (const model of models) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
-    const sendGeminiReq = (disableThinking: boolean) =>
-      fetch(url, {
+    const thinkingConfigs: (Record<string, unknown> | undefined)[] = /^gemini-3/i.test(model)
+      ? [{ thinkingLevel: 'minimal' }, { thinkingBudget: 0 }, { thinkingLevel: 'low' }, undefined]
+      : /^gemini-2\.5/i.test(model)
+        ? [{ thinkingBudget: 0 }, undefined]
+        : [undefined]
+
+    let response: Response | null = null
+    for (const thinkingConfig of thinkingConfigs) {
+      const attemptStart = Date.now()
+      response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
           generationConfig: {
-            temperature: 0.7,
+            temperature: 0.65,
+            maxOutputTokens: 1200,
             responseMimeType: 'application/json',
-            ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+            ...(thinkingConfig ? { thinkingConfig } : {}),
           },
         }),
       })
-
-    let response = await sendGeminiReq(true)
-    if (response.status === 400) {
-      response = await sendGeminiReq(false)
+      console.info(
+        '[aiReharmonize] gemini_attempt',
+        JSON.stringify({
+          model,
+          thinking: thinkingConfig ?? 'default',
+          status: response.status,
+          elapsedMs: Date.now() - attemptStart,
+        }),
+      )
+      if (response.status !== 400) break
     }
 
-    if (response.ok) {
+    if (response && response.ok) {
       const json = (await response.json()) as {
         candidates?: { content?: { parts?: { text?: string }[] } }[]
       }
@@ -169,9 +184,10 @@ async function callGemini(
       return { data: extractJsonObject(content), model }
     }
 
-    const errorText = await response.text().catch(() => '')
-    lastError = `Gemini (${model}) HTTP ${response.status}: ${errorText.slice(0, 160)}`
-    if (response.status !== 404 && response.status !== 503 && response.status !== 429) break
+    const status = response?.status ?? 0
+    const errorText = response ? await response.text().catch(() => '') : ''
+    lastError = `Gemini (${model}) HTTP ${status}: ${errorText.slice(0, 160)}`
+    if (status !== 404 && status !== 503 && status !== 429) break
   }
 
   throw new Error(lastError)

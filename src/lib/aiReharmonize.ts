@@ -426,24 +426,36 @@ async function callGeminiDirect(
   systemPrompt: string,
   userPrompt: string,
 ): Promise<{ data: Record<string, unknown>; model: string }> {
-  const models = ['gemini-3.8-flash', 'gemini-3.8-flash-lite', 'gemini-3.5-flash-lite', 'gemini-2.5-flash']
+  const models = ['gemini-3.8-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
   let lastErr = 'Gemini failed'
 
   for (const model of models) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          temperature: 0.7,
-          responseMimeType: 'application/json',
-        },
-      }),
-    })
-    if (res.ok) {
+    const thinkingConfigs: (Record<string, unknown> | undefined)[] = /^gemini-3/i.test(model)
+      ? [{ thinkingLevel: 'minimal' }, { thinkingBudget: 0 }, { thinkingLevel: 'low' }, undefined]
+      : /^gemini-2\.5/i.test(model)
+        ? [{ thinkingBudget: 0 }, undefined]
+        : [undefined]
+
+    let res: Response | null = null
+    for (const thinkingConfig of thinkingConfigs) {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          generationConfig: {
+            temperature: 0.65,
+            maxOutputTokens: 1200,
+            responseMimeType: 'application/json',
+            ...(thinkingConfig ? { thinkingConfig } : {}),
+          },
+        }),
+      })
+      if (res.status !== 400) break
+    }
+    if (res && res.ok) {
       const json = (await res.json()) as {
         candidates?: { content?: { parts?: { text?: string }[] } }[]
       }
@@ -454,8 +466,9 @@ async function callGeminiDirect(
       }
       return { data: extractJsonObject(content), model }
     }
-    lastErr = `Gemini (${model}) HTTP ${res.status}`
-    if (res.status !== 404 && res.status !== 503 && res.status !== 429) break
+    const status = res?.status ?? 0
+    lastErr = `Gemini (${model}) HTTP ${status}`
+    if (status !== 404 && status !== 503 && status !== 429) break
   }
   throw new Error(lastErr)
 }
