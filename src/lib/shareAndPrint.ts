@@ -106,6 +106,8 @@ function decodeSlots(value: unknown): ProgressionSlot[] | null {
       item.positionLock === 'pos_5_9' ||
       item.positionLock === 'pos_7_12' ||
       item.positionLock === 'pos_9_14'
+      || item.positionLock === 'pos_12_16'
+      || item.positionLock === 'pos_17_21'
         ? { positionLock: item.positionLock }
         : {}),
       ...(item.stringSetFilter === 'all' ||

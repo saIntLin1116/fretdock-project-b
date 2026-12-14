@@ -27,6 +27,8 @@ export type PositionLockPreset =
   | 'pos_5_9'
   | 'pos_7_12'
   | 'pos_9_14'
+  | 'pos_12_16'
+  | 'pos_17_21'
 
 export const POSITION_BOUNDS: Record<
   Exclude<PositionLockPreset, 'free'>,
@@ -37,6 +39,8 @@ export const POSITION_BOUNDS: Record<
   pos_5_9: [5, 9],
   pos_7_12: [7, 12],
   pos_9_14: [9, 14],
+  pos_12_16: [12, 16],
+  pos_17_21: [17, 21],
 }
 
 export interface GuitarVoicing {
@@ -275,7 +279,7 @@ export function generateDrop2Voicings(
     { indices: [0, 1, 2, 3], label: '6-5-4-3' },
   ]
 
-  const MAX_FRET = 15
+  const MAX_FRET = 24
   const MAX_SPAN = 4
   const results: GuitarVoicing[] = []
   const seenKeys = new Set<string>()
@@ -285,7 +289,7 @@ export function generateDrop2Voicings(
       const s0 = set.indices[0]
       const open0 = tuningMidi[s0]
 
-      for (let f0 = 0; f0 <= 14; f0++) {
+      for (let f0 = 0; f0 <= MAX_FRET; f0++) {
         const m0 = open0 + f0
         if (((m0 % 12) + 12) % 12 !== pattern.order[0]) continue
 
@@ -390,7 +394,7 @@ export function generateShellTensionVoicings(
       const s0 = tpl.indices[0]
       const open0 = tuningMidi[s0]
 
-      for (let f0 = 0; f0 <= 12; f0++) {
+      for (let f0 = 0; f0 <= 24; f0++) {
         const m0 = open0 + f0
         if (((m0 % 12) + 12) % 12 !== order[0]) continue
 
@@ -408,7 +412,7 @@ export function generateShellTensionVoicings(
           const nextMidi = prevMidi + (diff === 0 ? 12 : diff)
           const fret = nextMidi - openMidi
 
-          if (fret < 0 || fret > 15) {
+          if (fret < 0 || fret > 24) {
             valid = false
             break
           }
@@ -469,8 +473,8 @@ function generateAlternateTuningVoicings(
   const results: GuitarVoicing[] = []
   const seen = new Set<string>()
 
-  // Scan windows [0..3], [2..5], [4..7], [5..8], [7..10], [9..12]
-  const windows = [0, 2, 4, 5, 7, 9]
+  // Scan playable windows through the upper frets as well as the open positions.
+  const windows = [0, 2, 4, 5, 7, 9, 11, 13, 15, 17, 19, 21]
 
   for (const wStart of windows) {
     const wEnd = wStart + 3
@@ -582,11 +586,27 @@ export function getStandardVoicings(
   const entries = dbChords[dbKey]
   if (!entries) return []
 
+  const validChromas = new Set(
+    info.notes
+      .map((n) => Note.chroma(n))
+      .filter((c): c is number => c !== undefined),
+  )
+
   const candidateSuffixes = mapTonalToDbSuffix(lookupSymbol)
   for (const suffix of candidateSuffixes) {
     const match = entries.find((e) => e.suffix === suffix)
     if (match && match.positions.length > 0) {
-      return match.positions.map((pos) => convertDbPosition(pos, tuningMidi))
+      const converted = match.positions
+        .map((pos) => convertDbPosition(pos, tuningMidi))
+        .filter((voicing) => {
+          if (validChromas.size === 0) return true
+          const soundingChromas = voicing.midiNotes.map((m) => ((m % 12) + 12) % 12)
+          return (
+            soundingChromas.length > 0 &&
+            soundingChromas.every((c) => validChromas.has(c))
+          )
+        })
+      if (converted.length > 0) return converted
     }
   }
 
@@ -728,7 +748,7 @@ export function generate4StringSetVoicings(
   if (!profile) return []
 
   const indices = STRING_SET_INDICES[stringSet]
-  const MAX_FRET = 14
+  const MAX_FRET = 24
   const MAX_SPAN = 4
   const seen = new Set<string>()
   const candidates: { voicing: GuitarVoicing; score: number }[] = []
@@ -811,7 +831,7 @@ export function generate4StringSetVoicings(
     }
   }
 
-  // Sort primarily by fretboard position (low to high), breaking ties by playability score
+  // Keep useful choices in every register so a high-position lock has matching grips.
   candidates.sort((a, b) => {
     const bucketA = Math.floor(a.voicing.minFret / 2)
     const bucketB = Math.floor(b.voicing.minFret / 2)
@@ -820,7 +840,17 @@ export function generate4StringSetVoicings(
     return a.voicing.minFret - b.voicing.minFret
   })
 
-  return candidates.slice(0, 24).map((c) => c.voicing)
+  const byRegister = new Map<number, typeof candidates>()
+  for (const candidate of candidates) {
+    const register = Math.floor(candidate.voicing.minFret / 5)
+    const bucket = byRegister.get(register) ?? []
+    if (bucket.length < 8) bucket.push(candidate)
+    byRegister.set(register, bucket)
+  }
+  return [...byRegister.values()]
+    .flat()
+    .sort((a, b) => a.voicing.minFret - b.voicing.minFret || a.score - b.score)
+    .map((candidate) => candidate.voicing)
 }
 
 export function getGuitarVoicings(
@@ -893,6 +923,25 @@ export function getGuitarVoicings(
       }
 
       combined = deduped
+    }
+  }
+
+  if (
+    stringSet === 'all' &&
+    !isDrop2Only &&
+    (combined.length === 0 ||
+      positionLock === 'pos_12_16' ||
+      positionLock === 'pos_17_21')
+  ) {
+    const seen = new Set(combined.map((voicing) => getVoicingDedupeKey(voicing.frets)))
+    for (const set of ['4-3-2-1', '5-4-3-2', '6-5-4-3'] as const) {
+      for (const voicing of generate4StringSetVoicings(chordSymbol, set, tuningMidi)) {
+        const key = getVoicingDedupeKey(voicing.frets)
+        if (!seen.has(key)) {
+          seen.add(key)
+          combined.push(voicing)
+        }
+      }
     }
   }
 

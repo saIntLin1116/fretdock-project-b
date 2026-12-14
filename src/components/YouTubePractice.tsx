@@ -1109,6 +1109,7 @@ export function YouTubePractice({
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       {/* Left: Video Player + A-B Loop & Speed Controls (collapsible so pure chord-chart mode gets full width) */}
       <section
+        data-tour="tour-yt-player"
         className={
           showVideoPanel
             ? 'lg:col-span-7 rounded-2xl border border-white/[0.08] bg-[#12151e] p-3.5 shadow-xl'
@@ -1209,7 +1210,10 @@ export function YouTubePractice({
         </div>
 
         {/* A-B Loop + Speed + Progressive Trainer */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0b0d12] p-2.5 text-xs">
+        <div
+          data-tour="tour-yt-ab"
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0b0d12] p-2.5 text-xs"
+        >
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-zinc-400">
               {formatSec(currentTime)}
@@ -1535,6 +1539,7 @@ export function YouTubePractice({
 
       {/* Right: Chord Timeline Sync + Send to Studio Reharmonizer + Saved Loops */}
       <section
+        data-tour="tour-yt-chords"
         className={`${
           showVideoPanel ? 'lg:col-span-5' : 'lg:col-span-12'
         } flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#12151e] p-3.5 shadow-xl`}

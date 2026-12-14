@@ -713,6 +713,8 @@ export function ProgressionBar({
                   <option value="pos_5_9" className="bg-[#12151e]">{t.pos_5_9}</option>
                   <option value="pos_7_12" className="bg-[#12151e]">{t.pos_7_12}</option>
                   <option value="pos_9_14" className="bg-[#12151e]">{t.pos_9_14}</option>
+                  <option value="pos_12_16" className="bg-[#12151e]">{t.pos_12_16}</option>
+                  <option value="pos_17_21" className="bg-[#12151e]">{t.pos_17_21}</option>
                 </select>
               </div>
               <button type="button" onClick={onDeselectSlot} className="inline-flex items-center gap-0.5 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-amber-100 transition hover:bg-amber-500/40"><X className="h-2.5 w-2.5" />{t.deselectSlot}</button>

@@ -36,7 +36,7 @@ export function AuthAccountButton({
             ? '目前為本機訪客模式（尚未設定 Firebase 環境變數）'
             : 'Local guest mode (Firebase env not configured)'
         }
-        className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#12151e] px-2 py-1.5 text-[11px] font-medium text-zinc-400"
+        className="inline-flex h-[34px] items-center gap-1 rounded-lg border border-white/[0.08] bg-[#12151e] px-2 text-[11px] font-medium text-zinc-400"
       >
         <CloudOff className="h-3.5 w-3.5 text-zinc-500" />
         <span className="hidden md:inline">{zh ? '訪客模式' : 'Guest'}</span>
@@ -46,7 +46,7 @@ export function AuthAccountButton({
 
   if (authLoading || syncStatus === 'initializing') {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#12151e] px-2.5 py-1.5 text-xs font-medium text-zinc-400">
+      <span className="inline-flex h-[34px] items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#12151e] px-2.5 text-xs font-medium text-zinc-400">
         <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
         <span className="hidden sm:inline">{zh ? '連線中…' : 'Loading…'}</span>
       </span>
@@ -63,7 +63,7 @@ export function AuthAccountButton({
             ? '使用 Google 登入以同步草稿、最愛和弦、YouTube 練歌循環與啟用 Gemini 雲端 AI'
             : 'Sign in with Google to sync drafts, favorites, YouTube loops & Gemini Cloud AI'
         }
-        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition hover:border-emerald-300/70 hover:bg-emerald-500/25"
+        className="inline-flex h-[34px] items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-2.5 text-xs font-semibold text-emerald-200 transition hover:border-emerald-300/70 hover:bg-emerald-500/25"
       >
         <LogIn className="h-3.5 w-3.5 text-emerald-300" />
         <span>{zh ? 'Google 登入' : 'Sign In'}</span>
@@ -104,7 +104,7 @@ export function AuthAccountButton({
   })()
 
   return (
-    <div className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#12151e] px-2 py-1 text-xs">
+    <div className="inline-flex h-[34px] items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#12151e] px-2 text-xs">
       {user.photoURL ? (
         <img
           src={user.photoURL}

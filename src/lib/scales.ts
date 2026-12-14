@@ -1,5 +1,5 @@
-import { Note } from 'tonal'
-import type { RootKey } from './musicTheory'
+import { Chord, Note } from 'tonal'
+import { toRootKey, toTonalSymbol, type RootKey } from './musicTheory'
 
 export type ScaleCategory = 'pentatonic' | 'modes' | 'advanced'
 
@@ -198,6 +198,91 @@ export const SCALE_DEFINITIONS: ScaleDef[] = [
 
 export function getScaleDef(id: ScaleId): ScaleDef {
   return SCALE_DEFINITIONS.find((s) => s.id === id) ?? SCALE_DEFINITIONS[0]
+}
+
+export interface ChordScaleRecommendation {
+  id: ScaleId
+  reasonZh: string
+  reasonEn: string
+}
+
+export interface ChordScaleRecommendations {
+  root: RootKey
+  scales: ChordScaleRecommendation[]
+}
+
+/** Recommend playable scale colors based on a parsed chord symbol. */
+export function getRecommendedScalesForChord(
+  chordSymbol: string,
+): ChordScaleRecommendations | null {
+  const tonalSymbol = toTonalSymbol(chordSymbol.trim())
+  const chord = Chord.get(tonalSymbol)
+  if (!chord.tonic || !chord.notes.length) return null
+
+  const root = toRootKey(chord.tonic)
+  const suffix = tonalSymbol.slice(chord.tonic.length)
+  const isAlteredDominant =
+    !/^maj/i.test(suffix) &&
+    !/^m(?:maj|mmaj)/i.test(suffix) &&
+    /7(?:b9|#9|#11|b13|alt)/i.test(suffix)
+  const isHalfDiminished = /(?:m7b5|ø7?)/i.test(suffix)
+  const isDiminished = !isHalfDiminished &&
+    (chord.quality === 'Diminished' || /^(?:dim|°)/i.test(suffix))
+  const isMinorMajor = /m(?:maj|maj7|maj9|maj11|maj13)/i.test(suffix)
+  const isMinor = !isHalfDiminished && !isDiminished && !isMinorMajor &&
+    (/^m(?:$|\d|add|\(|maj)/i.test(suffix) || chord.quality === 'Minor')
+  const isDominant = !isMinor && !isDiminished && !isHalfDiminished &&
+    (/(?:^|[^a-z])(?:7|9|11|13)(?:$|sus|b|#|alt)/i.test(suffix) ||
+      /^7(?:sus|b|#|alt)/i.test(suffix))
+  const isSuspended = /sus[24]/i.test(suffix)
+  const hasSharpEleven = /#(?:11|4)/i.test(suffix)
+
+  let ids: ScaleId[]
+  if (isAlteredDominant) {
+    ids = ['whole_tone', 'melodic_minor', 'harmonic_minor', 'mixolydian']
+  } else if (isHalfDiminished) {
+    ids = ['locrian', 'minor_blues', 'aeolian', 'dorian']
+  } else if (isDiminished) {
+    ids = ['harmonic_minor', 'locrian', 'whole_tone', 'minor_blues']
+  } else if (isMinorMajor) {
+    ids = ['melodic_minor', 'harmonic_minor', 'dorian', 'minor_pentatonic']
+  } else if (isDominant) {
+    ids = ['mixolydian', 'major_blues', 'minor_blues', 'major_pentatonic']
+  } else if (isSuspended) {
+    ids = ['major_pentatonic', 'mixolydian', 'ionian', 'major_blues']
+  } else if (isMinor) {
+    ids = ['dorian', 'minor_pentatonic', 'minor_blues', 'aeolian']
+  } else if (hasSharpEleven) {
+    ids = ['lydian', 'ionian', 'major_pentatonic', 'major_blues']
+  } else {
+    ids = ['ionian', 'major_pentatonic', 'lydian', 'major_blues']
+  }
+
+  const reasons: Record<ScaleId, [string, string]> = {
+    minor_pentatonic: ['精簡音集合，適合穩定即興', 'Compact note set for confident phrasing'],
+    major_pentatonic: ['明亮音色，避開較強的半音張力', 'Bright color with fewer tense half-steps'],
+    minor_blues: ['藍調經過音增添律動與張力', 'Blue note adds bluesy motion and tension'],
+    major_blues: ['大調藍調音帶來輕快的經過感', 'Major blue note adds a lively passing color'],
+    ionian: ['自然大調完整包含和弦音', 'Natural major contains the chord tones'],
+    dorian: ['小調色彩中保留明亮的大六度', 'Minor color with a bright natural sixth'],
+    phrygian: ['暗色 b2 張力適合強烈風格', 'Dark b2 tension for a stronger sound'],
+    lydian: ['升四度呼應 #11，帶出漂浮感', 'Raised fourth matches #11 for a floating sound'],
+    mixolydian: ['自然包含屬和弦的降七度', 'Naturally contains the dominant chord’s flat seventh'],
+    aeolian: ['自然小調音色，適合穩定小和弦', 'Natural minor color for a settled minor chord'],
+    locrian: ['包含 b5 與 b7，貼合半減和弦', 'Contains b5 and b7 for half-diminished chords'],
+    harmonic_minor: ['導音與增二度帶出古典張力', 'Leading tone and augmented second add classical tension'],
+    melodic_minor: ['大七度與大六度適合 m(maj7) 色彩', 'Major seventh and sixth suit m(maj7) harmony'],
+    whole_tone: ['對稱音階可延展變化屬和弦張力', 'Symmetric color expands altered dominant tension'],
+  }
+
+  return {
+    root,
+    scales: ids.map((id) => ({
+      id,
+      reasonZh: reasons[id][0],
+      reasonEn: reasons[id][1],
+    })),
+  }
 }
 
 const SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']

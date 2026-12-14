@@ -8,11 +8,18 @@ export type InstrumentId =
   | 'electric_piano_1'
   | 'electric_guitar_jazz'
   | 'electric_guitar_clean'
+  | 'overdriven_guitar'
+  | 'distortion_guitar'
   | 'electric_guitar_muted'
   | 'acoustic_grand_piano'
   | 'pad_2_warm'
 
 export type AudioStatus = 'idle' | 'loading' | 'ready' | 'fallback'
+
+export interface InteractiveNoteHandle {
+  slideTo(targetMidi: number, glideSec?: number): void
+  stop(quickTap?: boolean): void
+}
 
 class GuitarAudioEngine {
   private ctx: AudioContext | null = null
@@ -145,13 +152,269 @@ class GuitarAudioEngine {
     if (this.globalMuted) return
     const ctx = this.getContext()
     const sf = this.instruments.get(this.currentInstrument)
+    const dur = Math.max(0.37, 0.72 * this.sustainScale)
+    const decay = Math.max(0.17, Math.min(0.35, 0.29 * this.sustainScale))
     if (sf) {
-      sf.start({ note: midi, velocity: 92, duration: 1.8 })
+      sf.start({ note: midi, velocity: 92, duration: dur, decayTime: decay })
       return
     }
-    this.playSynthNote(midi, 0, 1.4)
+    this.playSynthNote(midi, 0, dur)
     void this.ensureLoaded(this.currentInstrument)
     void ctx
+  }
+
+  private getSynthProfile(id: InstrumentId): {
+    osc1: OscillatorType
+    osc2: OscillatorType
+    osc2Mult: number
+    cutoffMult: number
+    sustainGain: number
+  } {
+    switch (id) {
+      case 'acoustic_guitar_nylon':
+        return { osc1: 'triangle', osc2: 'sine', osc2Mult: 2, cutoffMult: 4.2, sustainGain: 0.11 }
+      case 'electric_guitar_jazz':
+        return { osc1: 'sine', osc2: 'triangle', osc2Mult: 2, cutoffMult: 3.2, sustainGain: 0.12 }
+      case 'electric_guitar_clean':
+        return { osc1: 'triangle', osc2: 'sawtooth', osc2Mult: 2, cutoffMult: 5.8, sustainGain: 0.1 }
+      case 'overdriven_guitar':
+        return { osc1: 'sawtooth', osc2: 'square', osc2Mult: 2, cutoffMult: 5.2, sustainGain: 0.1 }
+      case 'distortion_guitar':
+        return { osc1: 'sawtooth', osc2: 'square', osc2Mult: 1, cutoffMult: 6.4, sustainGain: 0.1 }
+      case 'electric_guitar_muted':
+        return { osc1: 'triangle', osc2: 'sine', osc2Mult: 2, cutoffMult: 2.6, sustainGain: 0.075 }
+      case 'electric_piano_1':
+        return { osc1: 'sine', osc2: 'triangle', osc2Mult: 3, cutoffMult: 4.5, sustainGain: 0.11 }
+      case 'acoustic_grand_piano':
+        return { osc1: 'triangle', osc2: 'sine', osc2Mult: 2, cutoffMult: 6.2, sustainGain: 0.1 }
+      case 'pad_2_warm':
+        return { osc1: 'sine', osc2: 'triangle', osc2Mult: 1, cutoffMult: 2.4, sustainGain: 0.13 }
+      case 'acoustic_guitar_steel':
+      default:
+        return { osc1: 'triangle', osc2: 'sawtooth', osc2Mult: 2, cutoffMult: 5.5, sustainGain: 0.1 }
+    }
+  }
+
+  /** Start an expressive interactive note using the active Soundfont instrument,
+   *  with same-instrument subtle passing-fret slides, clear target/ending notes,
+   *  and release/ring duration synced with the studio sustainScale setting. */
+  startInteractiveNote(midi: number): InteractiveNoteHandle | null {
+    if (this.globalMuted || !Number.isFinite(midi)) return null
+
+    const ctx = this.getContext()
+    const now = ctx.currentTime
+    const instrumentId = this.currentInstrument
+    const sf = this.instruments.get(instrumentId)
+    const profile = this.getSynthProfile(instrumentId)
+
+    // smplr's createDecayEnvelope does a linear ramp from 1 -> 0 over `decayTime` seconds
+    // ONLY when `duration` is omitted from sf.start() (passing duration locks stopAt early!).
+    const getReleaseSec = () => Math.max(0.19, Math.min(0.37, 0.31 * this.sustainScale))
+    const getQuickTapRingSec = () => Math.max(0.29, 0.59 * this.sustainScale)
+
+    if (!sf) {
+      void this.ensureLoaded(instrumentId)
+    }
+
+    let currentMidi = midi
+    let stopped = false
+    let hasSlid = false
+    let landedMidi: number | null = midi
+    let landingTimer: ReturnType<typeof setTimeout> | null = null
+    let activeSfStop: ((time?: number) => void) | null = null
+
+    const stopActiveSf = (atTime = ctx.currentTime) => {
+      if (!activeSfStop) return
+      const stopPrev = activeSfStop
+      activeSfStop = null
+      try {
+        stopPrev(atTime)
+      } catch {
+        // ignore already-stopped sample
+      }
+    }
+
+    const startSoundfontNote = (
+      targetMidi: number,
+      velocity: number,
+      durationSec?: number,
+      decaySec = getReleaseSec(),
+      lpfCutoffHz?: number,
+    ) => {
+      const liveSf = this.instruments.get(instrumentId)
+      if (!liveSf) return false
+      stopActiveSf(ctx.currentTime)
+      activeSfStop = liveSf.start({
+        note: targetMidi,
+        velocity,
+        ...(durationSec !== undefined ? { duration: durationSec } : {}),
+        decayTime: decaySec,
+        ...(lpfCutoffHz ? { lpfCutoffHz } : {}),
+      })
+      return true
+    }
+
+    // Fallback synth ONLY when Soundfont hasn't loaded yet (never mixed into Soundfont slides)
+    let fallbackOsc1: OscillatorNode | null = null
+    let fallbackOsc2: OscillatorNode | null = null
+    let fallbackFilter: BiquadFilterNode | null = null
+    let fallbackGain: GainNode | null = null
+
+    const startFallbackSynth = (startMidi: number) => {
+      const freq = 440 * Math.pow(2, (startMidi - 69) / 12)
+      const osc1 = ctx.createOscillator()
+      const osc2 = ctx.createOscillator()
+      const filter = ctx.createBiquadFilter()
+      const gain = ctx.createGain()
+
+      osc1.type = profile.osc1
+      osc2.type = profile.osc2
+      osc1.frequency.setValueAtTime(freq, now)
+      osc2.frequency.setValueAtTime(freq * profile.osc2Mult, now)
+      filter.type = 'lowpass'
+      filter.frequency.setValueAtTime(Math.min(freq * profile.cutoffMult, 4800), now)
+
+      gain.gain.setValueAtTime(0.0001, now)
+      gain.gain.linearRampToValueAtTime(profile.sustainGain * 1.5, now + 0.012)
+      gain.gain.exponentialRampToValueAtTime(profile.sustainGain, now + 0.14)
+
+      osc1.connect(filter)
+      osc2.connect(filter)
+      filter.connect(gain)
+      gain.connect(ctx.destination)
+      osc1.start(now)
+      osc2.start(now)
+
+      fallbackOsc1 = osc1
+      fallbackOsc2 = osc2
+      fallbackFilter = filter
+      fallbackGain = gain
+    }
+
+    const stopFallbackSynth = (fadeSec: number) => {
+      if (!fallbackGain || !fallbackOsc1 || !fallbackOsc2 || !fallbackFilter) return
+      const t0 = ctx.currentTime
+      fallbackGain.gain.cancelAndHoldAtTime(t0)
+      fallbackGain.gain.exponentialRampToValueAtTime(0.0001, t0 + fadeSec)
+      fallbackFilter.frequency.cancelAndHoldAtTime(t0)
+      fallbackFilter.frequency.setTargetAtTime(280, t0, Math.max(0.018, fadeSec * 0.35))
+      const o1 = fallbackOsc1
+      const o2 = fallbackOsc2
+      fallbackOsc1 = null
+      fallbackOsc2 = null
+      fallbackFilter = null
+      fallbackGain = null
+      try {
+        o1.stop(t0 + fadeSec + 0.03)
+        o2.stop(t0 + fadeSec + 0.03)
+      } catch {
+        // ignore
+      }
+    }
+
+    // Play start note with the selected Soundfont instrument (omit duration so stop() fades cleanly!)
+    const usedSf = startSoundfontNote(midi, 94)
+    if (!usedSf) {
+      startFallbackSynth(midi)
+    }
+
+    const articulateLandingNote = (targetMidi: number, isEndingRelease: boolean) => {
+      if (stopped && !isEndingRelease) return
+      landedMidi = targetMidi
+      const rel = getReleaseSec()
+      const liveSf = this.instruments.get(instrumentId)
+      if (liveSf) {
+        startSoundfontNote(
+          targetMidi,
+          isEndingRelease ? 78 : 86,
+          isEndingRelease ? Math.max(0.08, 0.16 * this.sustainScale) : undefined,
+          rel,
+        )
+        stopFallbackSynth(0.04)
+      } else if (fallbackGain && fallbackFilter) {
+        const at = ctx.currentTime
+        const freq = 440 * Math.pow(2, (targetMidi - 69) / 12)
+        fallbackFilter.frequency.cancelAndHoldAtTime(at)
+        fallbackFilter.frequency.exponentialRampToValueAtTime(
+          Math.min(freq * profile.cutoffMult, 4400),
+          at + 0.025,
+        )
+        fallbackGain.gain.cancelAndHoldAtTime(at)
+        fallbackGain.gain.linearRampToValueAtTime(profile.sustainGain * 1.2, at + 0.02)
+      }
+    }
+
+    return {
+      slideTo: (targetMidi, glideSec = 0.05) => {
+        if (stopped || !Number.isFinite(targetMidi) || targetMidi === currentMidi) return
+        currentMidi = targetMidi
+        hasSlid = true
+        landedMidi = null
+
+        if (landingTimer) {
+          clearTimeout(landingTimer)
+          landingTimer = null
+        }
+
+        const liveSf = this.instruments.get(instrumentId)
+        if (liveSf) {
+          // Pure same-instrument subtle passing ghost note (soft velocity + warm lowpass, no synth bleed!)
+          startSoundfontNote(targetMidi, 24, undefined, 0.05, 1300)
+          stopFallbackSynth(0.03)
+        } else if (fallbackOsc1 && fallbackOsc2 && fallbackFilter && fallbackGain) {
+          const at = ctx.currentTime
+          const duration = Math.max(0.018, glideSec)
+          const targetFrequency = 440 * Math.pow(2, (targetMidi - 69) / 12)
+          fallbackOsc1.frequency.cancelAndHoldAtTime(at)
+          fallbackOsc1.frequency.exponentialRampToValueAtTime(Math.max(targetFrequency, 1), at + duration)
+          fallbackOsc2.frequency.cancelAndHoldAtTime(at)
+          fallbackOsc2.frequency.exponentialRampToValueAtTime(
+            Math.max(targetFrequency * profile.osc2Mult, 1),
+            at + duration,
+          )
+          fallbackFilter.frequency.cancelAndHoldAtTime(at)
+          fallbackFilter.frequency.setTargetAtTime(
+            Math.min(Math.max(targetFrequency * 1.8, 380), 1400),
+            at,
+            0.02,
+          )
+          fallbackGain.gain.cancelAndHoldAtTime(at)
+          fallbackGain.gain.setTargetAtTime(profile.sustainGain * 0.35, at, 0.015)
+        }
+
+        // Once the finger settles on a target fret for ~75ms, clearly articulate the target note
+        landingTimer = setTimeout(() => {
+          landingTimer = null
+          if (!stopped) {
+            articulateLandingNote(currentMidi, false)
+          }
+        }, 75)
+      },
+      stop: (quickTap = false) => {
+        if (stopped) return
+        stopped = true
+        if (landingTimer) {
+          clearTimeout(landingTimer)
+          landingTimer = null
+        }
+
+        const at = ctx.currentTime
+        const rel = getReleaseSec()
+
+        // If lifted right at the end of a slide before settling, articulate the ending note clearly
+        if (hasSlid && landedMidi !== currentMidi) {
+          articulateLandingNote(currentMidi, true)
+          stopFallbackSynth(rel)
+          return
+        }
+
+        if (activeSfStop) {
+          stopActiveSf(quickTap ? at + getQuickTapRingSec() : at)
+        }
+
+        stopFallbackSynth(quickTap ? getQuickTapRingSec() + rel : rel)
+      },
+    }
   }
 
   async strumChord(

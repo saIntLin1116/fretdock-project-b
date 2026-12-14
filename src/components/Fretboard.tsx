@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { Note } from 'tonal'
 import {
   ArrowLeftRight,
@@ -19,6 +19,7 @@ import {
   Volume2,
 } from 'lucide-react'
 import { TRANSLATIONS, type Lang } from '../i18n'
+import type { InteractiveNoteHandle } from '../lib/audio'
 import { VerticalChordBox } from './VerticalChordBox'
 import {
   GUITAR_TUNINGS,
@@ -36,6 +37,8 @@ import {
   SCALE_DEFINITIONS,
   buildScaleMapData,
   getCagedBoxRanges,
+  getRecommendedScalesForChord,
+  getScaleDef,
   type ScaleId,
 } from '../lib/scales'
 import {
@@ -51,6 +54,7 @@ export type FretboardLabelMode = 'note' | 'degree'
 
 interface FretboardProps {
   lang: Lang
+  tourStep?: number | null
   rootKey: RootKey
   soundingChordSymbol: string
   shapeChordSymbol: string
@@ -93,12 +97,14 @@ interface FretboardProps {
   onStrumMidiNotes: (midiNotes: number[]) => void
   onArpeggioMidiNotes: (midiNotes: number[]) => void
   onPlayNote: (soundingMidi: number) => void
+  onStartInteractiveNote: (soundingMidi: number) => InteractiveNoteHandle | null
 }
 
-const INLAY_FRETS = new Set([3, 5, 7, 9, 15, 17, 19, 21])
+const INLAY_FRETS = new Set([3, 5, 7, 9, 15, 17, 19, 21, 24])
 
 export function Fretboard({
   lang,
+  tourStep = null,
   rootKey,
   soundingChordSymbol,
   shapeChordSymbol,
@@ -141,22 +147,61 @@ export function Fretboard({
   onStrumMidiNotes,
   onArpeggioMidiNotes,
   onPlayNote,
+  onStartInteractiveNote,
 }: FretboardProps) {
   const t = TRANSLATIONS[lang]
   const [pulsingKey, setPulsingKey] = useState<string | null>(null)
   const [showCompactTools, setShowCompactTools] = useState(false)
+  const [showTuningCapoTools, setShowTuningCapoTools] = useState(false)
   const [capoPitchMode, setCapoPitchMode] = useState<'shape' | 'sounding'>('shape')
+
+  useEffect(() => {
+    if (tourStep === 2 || tourStep === 3) setShowCompactTools(true)
+    if (tourStep === 3) setShowTuningCapoTools(true)
+  }, [tourStep])
   // PRO Scale Map state
   const [scaleRoot, setScaleRoot] = useState<RootKey>(rootKey)
   const [scaleId, setScaleId] = useState<ScaleId>('minor_pentatonic')
+  const [followChordScale, setFollowChordScale] = useState(true)
   const [highlightChordInScale, setHighlightChordInScale] = useState<boolean>(true)
-  const [show22Frets, setShow22Frets] = useState<boolean>(false)
+  const [fretCount, setFretCount] = useState<15 | 22 | 24>(15)
+  const activePointersRef = useRef(
+    new Map<number, {
+      stringIdx: number
+      fret: number
+      downAt: number
+      slid: boolean
+      handle: InteractiveNoteHandle | null
+    }>(),
+  )
+  const [activeFretKeys, setActiveFretKeys] = useState<Set<string>>(() => new Set())
   const [activeCagedBox, setActiveCagedBox] = useState<1 | 2 | 3 | 4 | 5 | null>(null)
+  const previousGlobalRoot = useRef(rootKey)
+  const chordScaleRecommendations = useMemo(
+    () => getRecommendedScalesForChord(soundingChordSymbol),
+    [soundingChordSymbol],
+  )
 
-  // Keep Scale Map root synced when user changes the global Key at the top
+  // Keep a manually selected scale root in sync with global key changes.
   useEffect(() => {
-    setScaleRoot(rootKey)
-  }, [rootKey])
+    if (previousGlobalRoot.current !== rootKey) {
+      previousGlobalRoot.current = rootKey
+      if (!followChordScale) setScaleRoot(rootKey)
+    }
+  }, [rootKey, followChordScale])
+
+  // Following is enabled by default; entering Scale Map or changing chord applies its first suggestion.
+  useEffect(() => {
+    if (!followChordScale || viewMode !== 'scale' || !chordScaleRecommendations) return
+    setScaleRoot(chordScaleRecommendations.root)
+    setScaleId(chordScaleRecommendations.scales[0].id)
+  }, [followChordScale, viewMode, chordScaleRecommendations])
+
+  const applyChordScaleRecommendation = () => {
+    if (!chordScaleRecommendations) return
+    setScaleRoot(chordScaleRecommendations.root)
+    setScaleId(chordScaleRecommendations.scales[0].id)
+  }
 
   // Reverse Chord Finder state: 6 strings (index 0 = low 6th string .. index 5 = high 1st string)
   const [reverseFrets, setReverseFrets] = useState<(number | null)[]>([
@@ -213,7 +258,7 @@ export function Fretboard({
   const effectiveViewMode: FretboardViewMode =
     viewMode === 'voicing' && !activeVoicing ? 'allTones' : viewMode
 
-  const totalFrets = isScaleMode && show22Frets ? 22 : 15
+  const totalFrets = fretCount
 
   const selectedCagedBox =
     isScaleMode && activeCagedBox !== null
@@ -236,11 +281,11 @@ export function Fretboard({
   }
 
   // Compact SVG Layout constants (expands cleanly for 22-fret Scale Map)
-  const width = totalFrets > 15 ? 1360 : 1040
-  const height = 194
+  const width = totalFrets >= 24 ? 1480 : totalFrets > 15 ? 1360 : 1040
+  const height = 208
   const leftPad = 58
   const rightPad = 20
-  const topPad = 22
+  const topPad = 34
   const bottomPad = 24
   const nutWidth = 7
   const boardWidth = width - leftPad - rightPad
@@ -272,6 +317,81 @@ export function Fretboard({
     }, 320)
   }
 
+  const syncActiveFretKeys = () => {
+    setActiveFretKeys(
+      new Set(
+        [...activePointersRef.current.values()].map(({ stringIdx, fret }) => `${stringIdx}-${fret}`),
+      ),
+    )
+  }
+
+  const getFretboardCell = (event: PointerEvent<SVGSVGElement>) => {
+    const svg = event.currentTarget
+    const matrix = svg.getScreenCTM()
+    if (!matrix) return null
+    const point = svg.createSVGPoint()
+    point.x = event.clientX
+    point.y = event.clientY
+    const { x, y } = point.matrixTransform(matrix.inverse())
+    if (x < leftPad - 32 || x > width - rightPad || y < topPad - stringSpacing / 2 || y > height - bottomPad + stringSpacing / 2) {
+      return null
+    }
+    const stringIdx = Math.max(0, Math.min(5, 5 - Math.round((y - topPad) / stringSpacing)))
+    const fret = x < leftPad ? 0 : Math.max(1, Math.min(totalFrets, Math.floor((x - leftPad) / fretWidth) + 1))
+    return { stringIdx, fret }
+  }
+
+  const handlePointerDown = (event: PointerEvent<SVGSVGElement>) => {
+    if (isReverseMode || event.button !== 0) return
+    const cell = getFretboardCell(event)
+    if (!cell) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    const handle = onStartInteractiveNote(tuning.midi[cell.stringIdx] + cell.fret + capo)
+    activePointersRef.current.set(event.pointerId, {
+      ...cell,
+      downAt: performance.now(),
+      slid: false,
+      handle,
+    })
+    syncActiveFretKeys()
+  }
+
+  const handlePointerMove = (event: PointerEvent<SVGSVGElement>) => {
+    if (isReverseMode) return
+    const active = activePointersRef.current.get(event.pointerId)
+    if (!active) return
+    const cell = getFretboardCell(event)
+    if (!cell || (cell.stringIdx === active.stringIdx && cell.fret === active.fret)) return
+
+    if (cell.stringIdx === active.stringIdx) {
+      active.handle?.slideTo(tuning.midi[cell.stringIdx] + cell.fret + capo, 0.065)
+      activePointersRef.current.set(event.pointerId, { ...active, ...cell, slid: true })
+    } else {
+      active.handle?.stop(false)
+      const handle = onStartInteractiveNote(tuning.midi[cell.stringIdx] + cell.fret + capo)
+      activePointersRef.current.set(event.pointerId, { ...active, ...cell, slid: true, handle })
+    }
+    syncActiveFretKeys()
+  }
+
+  const handlePointerUp = (event: PointerEvent<SVGSVGElement>) => {
+    const active = activePointersRef.current.get(event.pointerId)
+    if (!active) return
+    const quickTap = !active.slid && performance.now() - active.downAt < 180
+    active.handle?.stop(quickTap)
+    activePointersRef.current.delete(event.pointerId)
+    syncActiveFretKeys()
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+  }
+
+  useEffect(() => () => {
+    activePointersRef.current.forEach(({ handle }) => handle?.stop(false))
+    activePointersRef.current.clear()
+  }, [])
+
   const getDegreeForChroma = (chroma: number): string => {
     const idx = shapeChordChromas.indexOf(chroma)
     if (idx !== -1) return shapeChordDegreeLabels[idx] ?? ''
@@ -301,6 +421,12 @@ export function Fretboard({
     { id: 'pos_5_9', label: t.pos_5_9 },
     { id: 'pos_7_12', label: t.pos_7_12 },
     { id: 'pos_9_14', label: t.pos_9_14 },
+    ...(fretCount >= 22
+      ? [{ id: 'pos_12_16' as const, label: t.pos_12_16 }]
+      : []),
+    ...(fretCount >= 22
+      ? [{ id: 'pos_17_21' as const, label: t.pos_17_21 }]
+      : []),
   ]
 
   const lockStartX = rangeMin <= 1 ? leftPad : getFretX(rangeMin - 1)
@@ -308,8 +434,34 @@ export function Fretboard({
 
   const hasAnyOutsideNote = shapeChordChromas.some(isOutsideTensionChroma)
 
+  const renderFretCountControl = () => (
+    <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5 text-[11px]">
+      {([15, 22, 24] as const).map((count) => (
+        <button
+          key={count}
+          type="button"
+          onClick={() => {
+            if (count === 15 && (positionLock === 'pos_12_16' || positionLock === 'pos_17_21')) {
+              onChangePositionLock('free')
+            }
+            setFretCount(count)
+          }}
+          className={`rounded-md px-2 py-0.5 font-mono font-medium transition ${
+            fretCount === count
+              ? count === 15
+                ? 'bg-zinc-800 text-zinc-100'
+                : 'bg-violet-500/30 text-violet-100'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          {count === 15 ? t.scaleFrets15 : count === 22 ? t.scaleFrets22 : t.scaleFrets24}
+        </button>
+      ))}
+    </div>
+  )
+
   return (
-    <section className="rounded-2xl border border-white/[0.08] bg-[#12151e] p-3 sm:p-3.5 shadow-xl">
+    <section data-tour="tour-fretboard" className="rounded-2xl border border-white/[0.08] bg-[#12151e] p-3 sm:p-3.5 shadow-xl">
       {/* Header Row: Reverse Finder OR Scale Map PRO OR Normal Chord Info */}
       {isReverseMode ? (
         <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
@@ -396,6 +548,7 @@ export function Fretboard({
           </div>
         </div>
       ) : isScaleMode ? (
+        <>
         <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-gradient-to-r from-amber-500/20 to-violet-500/20 px-2.5 py-1 text-xs font-bold text-amber-200">
@@ -409,7 +562,10 @@ export function Fretboard({
             {/* Scale Root Selector */}
             <select
               value={scaleRoot}
-              onChange={(e) => setScaleRoot(e.target.value as RootKey)}
+              onChange={(e) => {
+                setFollowChordScale(false)
+                setScaleRoot(e.target.value as RootKey)
+              }}
               aria-label={t.rootLabel}
               className="rounded-lg border border-amber-400/40 bg-[#0b0d12] px-2 py-1 font-mono text-xs font-bold text-amber-300 focus:border-amber-400 focus:outline-none"
             >
@@ -423,7 +579,10 @@ export function Fretboard({
             {/* Scale Type Grouped Selector */}
             <select
               value={scaleId}
-              onChange={(e) => setScaleId(e.target.value as ScaleId)}
+              onChange={(e) => {
+                setFollowChordScale(false)
+                setScaleId(e.target.value as ScaleId)
+              }}
               aria-label={t.scaleMapMode}
               style={{ colorScheme: 'dark' }}
               className="rounded-lg border border-violet-400/40 bg-[#0b0d12] px-2.5 py-1 text-xs font-semibold text-violet-100 focus:border-violet-400 focus:outline-none"
@@ -545,31 +704,7 @@ export function Fretboard({
               {t.scaleHighlightChord} ({soundingChordSymbol})
             </button>
 
-            {/* 15 / 22 Frets Toggle */}
-            <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setShow22Frets(false)}
-                className={`rounded-md px-2 py-0.5 font-mono font-medium transition ${
-                  !show22Frets
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {t.scaleFrets15}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShow22Frets(true)}
-                className={`rounded-md px-2 py-0.5 font-mono font-medium transition ${
-                  show22Frets
-                    ? 'bg-violet-500/30 text-violet-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {t.scaleFrets22}
-              </button>
-            </div>
+            {renderFretCountControl()}
 
             {/* Play Ascending Scale Audition */}
             <button
@@ -582,6 +717,58 @@ export function Fretboard({
             </button>
           </div>
         </div>
+        {chordScaleRecommendations && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-violet-400/15 bg-[#0b0d12]/70 px-2.5 py-2">
+            <span className="mr-1 text-[11px] font-medium text-zinc-400">
+              {lang === 'zh'
+                ? `適合 ${soundingChordSymbol} 彈奏的推薦音階`
+                : `Recommended scales for ${soundingChordSymbol}`}
+            </span>
+            {chordScaleRecommendations.scales.map((recommendation) => {
+              const def = getScaleDef(recommendation.id)
+              const selected = scaleRoot === chordScaleRecommendations.root && scaleId === recommendation.id
+              return (
+                <button
+                  key={recommendation.id}
+                  type="button"
+                  title={lang === 'zh' ? recommendation.reasonZh : recommendation.reasonEn}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    setScaleRoot(chordScaleRecommendations.root)
+                    setScaleId(recommendation.id)
+                    setFollowChordScale(false)
+                  }}
+                  className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                    selected
+                      ? 'border-violet-300/60 bg-violet-500/25 text-violet-100'
+                      : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:border-violet-300/40 hover:text-violet-100'
+                  }`}
+                >
+                  {chordScaleRecommendations.root} {lang === 'zh' ? def.labelZh : def.labelEn}
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={followChordScale}
+              onClick={() => {
+                const shouldFollow = !followChordScale
+                setFollowChordScale(shouldFollow)
+                if (shouldFollow) applyChordScaleRecommendation()
+              }}
+              className={`ml-auto inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                followChordScale
+                  ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${followChordScale ? 'bg-emerald-300' : 'bg-zinc-500'}`} />
+              {lang === 'zh' ? '跟隨和弦' : 'Follow chord'}
+            </button>
+          </div>
+        )}
+        </>
       ) : (
         <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -625,12 +812,12 @@ export function Fretboard({
                     return (
                       <span
                         key={`${note}-${idx}`}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-xs font-semibold ${
+                        className={`inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 font-mono text-xs font-semibold ${
                           isOutside
-                            ? 'border border-dashed border-rose-400/70 bg-rose-500/20 text-rose-200'
+                            ? 'border border-dashed border-rose-400/75 text-rose-300'
                             : idx === 0
-                              ? 'border border-amber-500/30 bg-amber-500/20 text-amber-300'
-                              : 'border border-sky-500/25 bg-sky-500/15 text-sky-300'
+                              ? 'border border-amber-400/55 text-amber-300'
+                              : 'border border-sky-400/45 text-sky-300'
                         }`}
                       >
                         {note}
@@ -777,8 +964,8 @@ export function Fretboard({
         </div>
       )}
 
-      {/* Desktop left-aligned collapsible toggle for Fretboard Toolbars */}
-      <div className="hidden sm:flex mt-2 items-center border-t border-white/[0.06] pt-2">
+      {/* Desktop always-visible control strip: Position Settings (left) + Display Mode (always visible) + Tuning & Capo (far right) */}
+      <div className="hidden sm:flex mt-2 flex-wrap items-center gap-2 border-t border-white/[0.06] pt-2 text-xs">
         <button
           type="button"
           onClick={() => setShowCompactTools((v) => !v)}
@@ -788,17 +975,97 @@ export function Fretboard({
             voicingFilter !== 'all' ||
             stringSetFilter !== 'all' ||
             positionLock !== 'free' ||
-            capo > 0 ||
-            tuningId !== 'standard' ||
             showScaleOverlay ||
-            viewMode !== 'voicing'
+            fretCount !== 15
               ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
               : 'border-white/[0.08] bg-[#0b0d12] text-zinc-300 hover:border-amber-400/40 hover:text-amber-200'
           }`}
         >
           <SlidersHorizontal className="h-3 w-3 shrink-0 text-amber-400" />
-          <span>{t.compactSettings}</span>
+          <span>{lang === 'zh' ? '把位設定' : 'Position'}</span>
           {showCompactTools ? (
+            <ChevronUp className="h-3.5 w-3.5 text-zinc-400" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+          )}
+        </button>
+
+        {/* Always-visible Display Mode selector (no need to expand settings) */}
+        <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5">
+          <button
+            type="button"
+            onClick={() => onChangeViewMode('voicing')}
+            className={`rounded-md px-2.5 py-1 font-medium transition ${
+              viewMode === 'voicing'
+                ? 'bg-zinc-800 text-zinc-100'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            {t.voicingMode}
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeViewMode('allTones')}
+            className={`rounded-md px-2.5 py-1 font-medium transition ${
+              viewMode === 'allTones'
+                ? 'bg-zinc-800 text-zinc-100'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            {t.allTonesMode}
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeViewMode('scale')}
+            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+              viewMode === 'scale'
+                ? 'bg-violet-500/30 text-violet-100'
+                : 'text-amber-200/85 hover:text-amber-100'
+            }`}
+          >
+            <Sparkles className="h-3 w-3 text-amber-300" />
+            {t.scaleMapMode}
+            <span className="rounded bg-amber-400/90 px-1 font-mono text-[9px] font-extrabold text-zinc-950">
+              PRO
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeViewMode('reverse')}
+            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+              viewMode === 'reverse'
+                ? 'bg-cyan-500/25 text-cyan-200'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Search className="h-3 w-3" />
+            {t.reverseMode}
+          </button>
+        </div>
+
+        {/* Always-visible 15 / 22 / 24 fret range toggle */}
+        {renderFretCountControl()}
+
+        {/* Far-right independent Tuning / Capo collapsible category button */}
+        <button
+          type="button"
+          data-tour="tour-tuning-capo"
+          onClick={() => setShowTuningCapoTools((v) => !v)}
+          aria-expanded={showTuningCapoTools}
+          className={`ml-auto inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+            showTuningCapoTools || capo > 0 || tuningId !== 'standard'
+              ? 'border-emerald-400/55 bg-emerald-500/15 text-emerald-200'
+              : 'border-white/[0.08] bg-[#0b0d12] text-zinc-300 hover:border-emerald-400/40 hover:text-emerald-200'
+          }`}
+        >
+          <SlidersHorizontal className="h-3 w-3 shrink-0 text-emerald-400" />
+          <span>{lang === 'zh' ? '調弦 / Capo' : 'Tuning / Capo'}</span>
+          {(capo > 0 || tuningId !== 'standard') && (
+            <span className="rounded bg-emerald-400/20 px-1 font-mono text-[10px] text-emerald-200">
+              {capo > 0 ? `C${capo}` : tuningId}
+            </span>
+          )}
+          {showTuningCapoTools ? (
             <ChevronUp className="h-3.5 w-3.5 text-zinc-400" />
           ) : (
             <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
@@ -806,12 +1073,100 @@ export function Fretboard({
         </button>
       </div>
 
-      {/* Fretboard Toolbars (collapsible on both desktop and narrow Side Panel) */}
+      {/* Collapsible Tuning & Capo panel (desktop independent category; mobile uses 把位 / Capo 設定) */}
+      {showTuningCapoTools && (
+        <div className="hidden sm:flex mt-2 flex-wrap items-center justify-between gap-2.5 rounded-xl border border-emerald-400/20 bg-[#0b0d12]/80 px-3 py-2 text-xs">
+          {/* Alternate Tuning Selector */}
+          <div className="flex items-center gap-1.5">
+            <span className="font-medium text-white">{t.tuningLabel}:</span>
+            <select
+              value={tuningId}
+              onChange={(e) => onChangeTuning(e.target.value as TuningId)}
+              aria-label={t.tuningLabel}
+              className="rounded-lg border border-white/[0.08] bg-[#12151e] px-2 py-1 text-xs font-medium text-zinc-200 focus:border-emerald-400/50 focus:outline-none"
+            >
+              {(Object.keys(GUITAR_TUNINGS) as TuningId[]).map((tid) => (
+                <option key={tid} value={tid} className="bg-[#12151e]">
+                  {lang === 'zh'
+                    ? GUITAR_TUNINGS[tid].labelZh
+                    : GUITAR_TUNINGS[tid].labelEn}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Capo Selector + Open-Key Suggestions */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-white">{t.capoLabel}:</span>
+            <select
+              value={capo}
+              onChange={(e) => onChangeCapo(Number(e.target.value))}
+              aria-label={t.capoLabel}
+              className="rounded-lg border border-white/[0.08] bg-[#12151e] px-2 py-1 font-mono text-xs text-zinc-200 focus:border-emerald-400/50 focus:outline-none"
+            >
+              <option value={0}>{t.capoOff} (0)</option>
+              {[1, 2, 3, 4, 5, 6, 7].map((c) => (
+                <option key={c} value={c}>
+                  Capo {c}
+                </option>
+              ))}
+            </select>
+
+            {capo > 0 && (
+              <div className="inline-flex rounded-lg border border-emerald-500/35 bg-[#12151e] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setCapoPitchMode('shape')}
+                  className={`rounded-md px-2 py-0.5 font-medium transition ${
+                    capoPitchMode === 'shape'
+                      ? 'bg-emerald-500/25 text-emerald-200'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {t.capoPitchShape}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCapoPitchMode('sounding')}
+                  className={`rounded-md px-2 py-0.5 font-medium transition ${
+                    capoPitchMode === 'sounding'
+                      ? 'bg-emerald-500/25 text-emerald-200'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {t.capoPitchSounding}
+                </button>
+              </div>
+            )}
+
+            {capoSuggestions.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                {capoSuggestions.map((s) => (
+                  <button
+                    key={s.capo}
+                    type="button"
+                    onClick={() => onChangeCapo(capo === s.capo ? 0 : s.capo)}
+                    className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
+                      capo === s.capo
+                        ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                        : 'border-white/[0.08] bg-[#12151e] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                    }`}
+                  >
+                    C{s.capo}→{s.playedKey}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Fretboard Position Toolbars (collapsible on both desktop and narrow Side Panel) */}
       <div className={showCompactTools ? 'block' : 'hidden'}>
-      {/* Fretboard Toolbar Row 1: View Mode (Voicing / All / Reverse), Type, Labels, Tuning, Scale Overlay */}
+      {/* Fretboard Toolbar Row 1: Mobile Display Mode + Type, Labels, Frets, Scale Overlay */}
       <div className="mt-2.5 sm:mt-2 flex flex-wrap items-center gap-2.5 border-t sm:border-t-0 border-white/[0.06] pt-2 sm:pt-0 text-xs">
-        <div className="flex items-center gap-1.5">
-          <span className="text-zinc-400">{t.displayMode}:</span>
+        <div className="flex sm:hidden items-center gap-1.5">
+          <span className="font-medium text-white">{t.displayMode}:</span>
           <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5">
             <button
               type="button"
@@ -867,7 +1222,7 @@ export function Fretboard({
 
         {viewMode === 'voicing' && (
           <div className="flex items-center gap-1.5">
-            <span className="text-zinc-400">{t.voicingFilter}:</span>
+            <span className="font-medium text-white">{t.voicingFilter}:</span>
             <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5">
               {(
                 [
@@ -898,7 +1253,7 @@ export function Fretboard({
 
         {!isReverseMode && (
           <div className="flex items-center gap-1.5">
-            <span className="text-zinc-400">{t.labelMode}:</span>
+            <span className="font-medium text-white">{t.labelMode}:</span>
             <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5">
               <button
                 type="button"
@@ -926,9 +1281,9 @@ export function Fretboard({
           </div>
         )}
 
-        {/* Alternate Tuning Selector */}
-        <div className="flex items-center gap-1.5">
-          <span className="text-zinc-400">{t.tuningLabel}:</span>
+        {/* Mobile-only Tuning Selector (desktop uses the dedicated Tuning / Capo panel) */}
+        <div className="flex sm:hidden items-center gap-1.5">
+          <span className="font-medium text-white">{t.tuningLabel}:</span>
           <select
             value={tuningId}
             onChange={(e) => onChangeTuning(e.target.value as TuningId)}
@@ -944,6 +1299,8 @@ export function Fretboard({
             ))}
           </select>
         </div>
+
+        {renderFretCountControl()}
 
         <button
           type="button"
@@ -964,14 +1321,12 @@ export function Fretboard({
         {!isReverseMode ? (
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`inline-flex items-center gap-1.5 font-medium ${
-                isLocked ? 'text-amber-300' : 'text-zinc-400'
-              }`}
+              className="inline-flex items-center gap-1.5 font-medium text-white"
             >
               {isLocked ? (
                 <Lock className="h-3.5 w-3.5 text-amber-400" />
               ) : (
-                <Unlock className="h-3.5 w-3.5 text-zinc-500" />
+                <Unlock className="h-3.5 w-3.5 text-white/70" />
               )}
               {t.positionLock}:
             </span>
@@ -999,11 +1354,7 @@ export function Fretboard({
 
             {viewMode === 'voicing' && (
               <div className="flex items-center gap-1.5 sm:ml-2">
-                <span
-                  className={`font-medium ${
-                    stringSetFilter !== 'all' ? 'text-sky-300' : 'text-zinc-400'
-                  }`}
-                >
+                <span className="font-medium text-white">
                   {t.stringSetLabel}:
                 </span>
                 <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5">
@@ -1041,11 +1392,9 @@ export function Fretboard({
           <span className="text-xs text-cyan-200/80">{t.reverseHint}</span>
         )}
 
-        {/* Capo Selector + Open-Key Suggestions */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`font-medium ${capo > 0 ? 'text-emerald-300' : 'text-zinc-400'}`}
-          >
+        {/* Mobile-only Capo Selector (desktop uses the dedicated Tuning / Capo panel) */}
+        <div className="flex sm:hidden flex-wrap items-center gap-2">
+          <span className="font-medium text-white">
             {t.capoLabel}:
           </span>
           <select
@@ -1232,7 +1581,12 @@ export function Fretboard({
       >
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full max-h-[210px] min-w-[580px] select-none"
+          className={`w-full max-h-[210px] min-w-[580px] select-none ${isReverseMode ? '' : 'touch-none'}`}
+          style={{ touchAction: isReverseMode ? 'auto' : 'none' }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           role="img"
           aria-label="Interactive Guitar Fretboard"
         >
@@ -1324,12 +1678,28 @@ export function Fretboard({
                   x2={x}
                   y2={height - bottomPad + 12}
                   stroke="rgba(255,255,255,0.14)"
-                  strokeWidth={fret === 12 ? 2.2 : 1.3}
+                  strokeWidth={fret === 12 || fret === 24 ? 2.2 : 1.3}
                 />
-                {INLAY_FRETS.has(fret) && (
+                {INLAY_FRETS.has(fret) && fret !== 12 && fret !== 24 && (
                   <circle cx={centerX} cy={midY} r={4} fill="rgba(255,255,255,0.09)" />
                 )}
                 {fret === 12 && (
+                  <>
+                    <circle
+                      cx={centerX}
+                      cy={topPad + stringSpacing * 1.5}
+                      r={4}
+                      fill="rgba(255,255,255,0.12)"
+                    />
+                    <circle
+                      cx={centerX}
+                      cy={topPad + stringSpacing * 3.5}
+                      r={4}
+                      fill="rgba(255,255,255,0.12)"
+                    />
+                  </>
+                )}
+                {fret === 24 && (
                   <>
                     <circle
                       cx={centerX}
@@ -1528,6 +1898,7 @@ export function Fretboard({
                   ? degreeLabel
                   : noteName
               const isPulsing = pulsingKey === `${stringIdx}-${fret}`
+              const isPointerActive = activeFretKeys.has(`${stringIdx}-${fret}`)
 
               const hitX = fret === 0 ? leftPad - 32 : getFretX(fret - 1) + 2
               const hitW = fret === 0 ? 28 : fretWidth - 4
@@ -1577,7 +1948,7 @@ export function Fretboard({
               return (
                 <g
                   key={`cell-${stringIdx}-${fret}`}
-                  onClick={() => handleFretClick(stringIdx, fret, shapeMidi)}
+                  onClick={isReverseMode ? () => handleFretClick(stringIdx, fret, shapeMidi) : undefined}
                   className="cursor-pointer group"
                 >
                   <rect
@@ -1709,9 +2080,67 @@ export function Fretboard({
                       </text>
                     </g>
                   )}
+
+                  {isPointerActive && (
+                    <circle
+                      cx={cx}
+                      cy={y}
+                      r={16}
+                      fill="rgba(251, 191, 36, 0.14)"
+                      stroke="#fbbf24"
+                      strokeWidth={2}
+                      className="pointer-events-none"
+                    />
+                  )}
                 </g>
               )
             })
+          })}
+
+          {/* Top-layer floating note pills directly above every currently pressed/sliding fret */}
+          {[...activeFretKeys].map((key) => {
+            const [sStr, fStr] = key.split('-')
+            const stringIdx = Number(sStr)
+            const fret = Number(fStr)
+            if (!Number.isFinite(stringIdx) || !Number.isFinite(fret)) return null
+            const y = getStringY(stringIdx)
+            const cx = getDotX(fret)
+            const shapeMidi = tuning.midi[stringIdx] + fret
+            const displayMidi =
+              capo > 0 && capoPitchMode === 'sounding' ? shapeMidi + capo : shapeMidi
+            const activeNoteLabel = spellMidiNote(
+              displayMidi,
+              isScaleMode
+                ? scaleMap.soundingNotes
+                : capo > 0 && capoPitchMode === 'sounding'
+                  ? []
+                  : preferredSpellingNotes,
+              preferFlats,
+            )
+            const octave = Math.floor(displayMidi / 12) - 1
+            const pillText = `${activeNoteLabel}${octave}`
+            return (
+              <g key={`active-pill-${key}`} className="pointer-events-none">
+                <rect
+                  x={cx - 21}
+                  y={y - 32}
+                  width={42}
+                  height={19}
+                  rx={6}
+                  fill="#0b0f19"
+                  stroke="#fbbf24"
+                  strokeWidth={1.4}
+                />
+                <text
+                  x={cx}
+                  y={y - 19}
+                  textAnchor="middle"
+                  className="fill-amber-200 font-mono text-[10.5px] font-bold"
+                >
+                  {pillText}
+                </text>
+              </g>
+            )
           })}
         </svg>
       </div>

@@ -88,6 +88,7 @@ import {
   type FavoriteChord,
 } from './components/FavoritesPanel'
 import { GuideModal } from './components/GuideModal'
+import { SpotlightTour } from './components/SpotlightTour'
 import { AiCoachModal } from './components/AiCoachModal'
 import { Tooltip } from './components/Tooltip'
 import { YouTubePractice, type SavedVideoLoop } from './components/YouTubePractice'
@@ -300,11 +301,47 @@ export default function App() {
   const [showProgression, setShowProgression] = useState<boolean>(Boolean(sharedState))
   const [showFavorites, setShowFavorites] = useState<boolean>(false)
   const [showGuide, setShowGuide] = useState<boolean>(false)
+  const [showSpotlightTour, setShowSpotlightTour] = useState<boolean>(false)
+  const [spotlightTourStep, setSpotlightTourStep] = useState(0)
   const [showAiCoach, setShowAiCoach] = useState<boolean>(false)
   const [showCircleOfFifths, setShowCircleOfFifths] = useState<boolean>(false)
   const [showEarTrainer, setShowEarTrainer] = useState<boolean>(false)
   const [favorites, setFavorites] = useState<FavoriteChord[]>(loadLocalFavorites)
   const [youtubeLoops, setYoutubeLoops] = useState<SavedVideoLoop[]>(loadLocalYoutubeLoops)
+
+  const startSpotlightTour = () => {
+    setShowGuide(false)
+    setCompactHeader(false)
+    if (workspaceTab === 'studio') {
+      setShowFretboard(true)
+    } else {
+      setHasMountedYoutube(true)
+    }
+    setSpotlightTourStep(0)
+    setShowSpotlightTour(true)
+  }
+
+  const switchToYoutubeSpotlightTour = () => {
+    setHasMountedYoutube(true)
+    setWorkspaceTab('youtube')
+    setCompactHeader(false)
+    setSpotlightTourStep(0)
+    setShowSpotlightTour(true)
+  }
+
+  const handleSpotlightStepChange = (nextStep: number) => {
+    if (workspaceTab === 'studio') {
+      if (nextStep === 4) setShowSubstitutions(true)
+      if (nextStep === 5) setShowProgression(true)
+    }
+    setSpotlightTourStep(nextStep)
+  }
+
+  useEffect(() => {
+    if (!showSpotlightTour || workspaceTab !== 'studio') return
+    if (spotlightTourStep === 4) setShowSubstitutions(true)
+    if (spotlightTourStep === 5) setShowProgression(true)
+  }, [showSpotlightTour, spotlightTourStep, workspaceTab])
 
   // Firebase Auth & Cloud Sync state
   const [authUser, setAuthUser] = useState<User | null>(null)
@@ -917,6 +954,7 @@ export default function App() {
   // Keyboard shortcuts: Arrow keys = navigate Root / Diatonic / Extensions, Space = Play/Stop, Esc = Deselect, Cmd/Ctrl+Z = Undo/Redo
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (showSpotlightTour) return
       const el = e.target as HTMLElement | null
       const tag = el?.tagName
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
@@ -1099,6 +1137,7 @@ export default function App() {
     selectedSlotIds.length,
     kbNavVisible,
     workspaceTab,
+    showSpotlightTour,
     handleUndo,
     handleRedo,
   ])
@@ -1920,10 +1959,11 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0b0d12] text-zinc-100">
-      {/* Studio Top Bar (only sticky when viewport height >= 640px so landscape phones aren't cramped) */}
-      <header className="z-20 border-b border-white/[0.07] bg-[#0b0d12]/85 backdrop-blur-md [@media(min-height:640px)]:sticky [@media(min-height:640px)]:top-0">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-6 sm:py-2 lg:px-8">
-          <div className="flex items-center gap-2">
+      {/* Studio Top Bar (only sticky on desktop >=1024px wide AND >=640px tall so portrait & landscape phones scroll freely) */}
+      <header data-tour="tour-header" className="z-20 border-b border-white/[0.07] bg-[#0b0d12]/85 pt-[env(safe-area-inset-top)] backdrop-blur-md [@media(min-width:1024px)_and_(min-height:640px)]:sticky [@media(min-width:1024px)_and_(min-height:640px)]:top-0">
+        <div className="mx-auto flex max-w-[1600px] flex-col gap-1.5 px-3 pt-3 sm:px-6 sm:pt-2 lg:px-8">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <img
               src="./icon.svg"
               alt="FretDock"
@@ -1945,11 +1985,11 @@ export default function App() {
             </div>
 
             {/* PRO Workspace Mode Switcher: Chord Studio | YouTube Practice */}
-            <div className="ml-1 inline-flex items-center rounded-lg border border-white/[0.1] bg-[#12151e] p-0.5 text-[11px]">
+            <div className="ml-1 inline-flex items-center rounded-lg border border-white/[0.1] bg-[#12151e] p-0.5">
               <button
                 type="button"
                 onClick={() => setWorkspaceTab('studio')}
-                className={`rounded-md px-2 py-1 font-semibold transition ${
+                className={`h-[34px] rounded-md px-3.5 text-[13.5px] font-bold transition ${
                   workspaceTab === 'studio'
                     ? 'bg-amber-500/25 text-amber-200'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -1963,7 +2003,7 @@ export default function App() {
                   stopPlayback()
                   setWorkspaceTab('youtube')
                 }}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold transition ${
+                className={`inline-flex h-[34px] items-center gap-1 rounded-md px-3.5 text-[13.5px] font-bold transition ${
                   workspaceTab === 'youtube'
                     ? 'bg-rose-500/25 text-rose-200'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -1987,7 +2027,7 @@ export default function App() {
                   ? lang === 'zh' ? '展開次要工具列' : 'Expand secondary toolbar'
                   : lang === 'zh' ? '收合次要工具列' : 'Collapse secondary toolbar'
               }
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-[#12151e] text-amber-300 transition hover:border-amber-400/50 hover:bg-amber-500/15"
+              className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-white/[0.08] bg-[#12151e] text-amber-300 transition hover:border-amber-400/50 hover:bg-amber-500/15"
             >
               {compactHeader ? (
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -1997,29 +2037,87 @@ export default function App() {
             </button>
           </div>
 
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+            <Tooltip
+              side="bottom"
+              title={t.guideTitle}
+              desc={
+                lang === 'zh'
+                  ? '查看快速操作指南與鍵盤快捷鍵（空白鍵播放、方向鍵瀏覽）。'
+                  : 'Open quick-start guide and keyboard shortcuts.'
+              }
+            >
+              <button
+                type="button"
+                onClick={startSpotlightTour}
+                className="inline-flex h-[34px] items-center gap-1 rounded-lg border border-white/[0.08] bg-[#12151e] px-3 text-xs font-semibold text-zinc-300 transition hover:border-amber-400/40 hover:text-amber-200"
+              >
+                <HelpCircle className="h-3.5 w-3.5 text-amber-400" />
+                {lang === 'zh' ? '快速導覽（說明）' : 'Quick Guide'}
+              </button>
+            </Tooltip>
+
+            <Tooltip
+              side="bottom"
+              title={lang === 'zh' ? '切換介面語言' : 'Switch Language'}
+              desc={lang === 'zh' ? '在繁體中文與英文介面之間切換。' : 'Toggle between Traditional Chinese and English.'}
+            >
+              <button
+                type="button"
+                onClick={() => setLang((prev) => (prev === 'zh' ? 'en' : 'zh'))}
+                className="inline-flex h-[34px] items-center gap-1 rounded-lg border border-white/[0.08] bg-[#12151e] px-3 text-xs font-semibold text-zinc-200 transition hover:border-white/20 hover:bg-zinc-800/80"
+              >
+                <Globe className="h-3.5 w-3.5 text-amber-400" />
+                {lang === 'zh' ? '繁中 / EN' : 'EN / 繁中'}
+              </button>
+            </Tooltip>
+
+            <AuthAccountButton
+              lang={lang}
+              user={authUser}
+              authLoading={authLoading}
+              syncStatus={syncStatus}
+              syncError={syncError}
+              isFirebaseReady={isFirebaseConfigured}
+              onSignIn={() => void handleGoogleSignIn()}
+              onSignOut={() => void handleGoogleSignOut()}
+              onRetrySync={() => {
+                if (authUser) void runCloudSync(authUser.uid)
+              }}
+            />
+          </div>
+          </div>
+
           {!compactHeader && (
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {/* Compact Side Panel toggles for Favorites, Substitutions & Progression */}
+            <div className="mt-2.5 flex w-full flex-col gap-1.5 border-t border-white/[0.06] pt-2 pb-3.5 sm:flex-row sm:flex-wrap sm:items-end sm:gap-2">
+            {/* Mobile Row 1: Fav, Sub, Fretboard, Prog, Instrument (dissolves via sm:contents on desktop) */}
+            <div className="flex w-full items-center gap-1 sm:contents">
+            {/* Compact Mobile toggles for Favorites, Substitutions, Fretboard & Progression */}
             <button
               type="button"
               onClick={() => setShowFavorites((prev) => !prev)}
-              className={`sm:hidden inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+              className={`sm:hidden inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
                 showFavorites
-                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
-                  : 'border-white/[0.08] bg-[#12151e] text-zinc-400'
+                  ? 'border-blue-500/80 bg-blue-950/70 text-blue-200'
+                  : 'border-blue-500/35 bg-blue-950/30 text-blue-300/85'
               }`}
             >
-              <Star className={`h-3 w-3 ${favorites.length > 0 ? 'fill-amber-400 text-amber-400' : ''}`} />
-              {favorites.length > 0 ? favorites.length : t.compactFav}
+              <Star className={`h-3 w-3 ${favorites.length > 0 ? 'fill-blue-300 text-blue-300' : 'text-blue-400/70'}`} />
+              {t.compactFav}
+              {favorites.length > 0 && (
+                <span className="rounded bg-blue-400/20 px-1 font-mono text-[9.5px] text-blue-200">
+                  {favorites.length}
+                </span>
+              )}
             </button>
 
             <button
               type="button"
               onClick={() => setShowSubstitutions((prev) => !prev)}
-              className={`sm:hidden inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+              className={`sm:hidden inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
                 showSubstitutions
                   ? 'border-violet-400/50 bg-violet-500/15 text-violet-200'
-                  : 'border-white/[0.08] bg-[#12151e] text-zinc-400'
+                  : 'border-rose-400/25 bg-rose-950/30 text-rose-300/75'
               }`}
             >
               {t.compactSub}
@@ -2027,16 +2125,28 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setShowFretboard((prev) => !prev)}
+              className={`sm:hidden inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
+                showFretboard
+                  ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                  : 'border-rose-400/25 bg-rose-950/30 text-rose-300/75'
+              }`}
+            >
+              {lang === 'zh' ? '指板' : 'Neck'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowProgression((prev) => !prev)}
-              className={`sm:hidden inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+              className={`sm:hidden inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
                 showProgression
                   ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
-                  : 'border-white/[0.08] bg-[#12151e] text-zinc-400'
+                  : 'border-rose-400/25 bg-rose-950/30 text-rose-300/75'
               }`}
             >
               {t.compactProg}
               {progression.length > 0 && (
-                <span className="rounded bg-white/10 px-1 font-mono text-[9px]">
+                <span className="rounded bg-white/10 px-1 font-mono text-[9.5px]">
                   {progression.length}
                 </span>
               )}
@@ -2067,22 +2177,22 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowFavorites((prev) => !prev)}
-                className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                   showFavorites
-                    ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
-                    : 'border-white/[0.08] bg-[#12151e] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                  ? 'border-blue-500/80 bg-blue-950/70 text-blue-200'
+                  : 'border-blue-500/35 bg-blue-950/30 text-blue-300/80 hover:border-blue-400/60 hover:text-blue-100'
                 }`}
               >
                 <Star
                   className={`h-3.5 w-3.5 ${
                     showFavorites || favorites.length > 0
-                      ? 'fill-amber-400 text-amber-400'
-                      : 'text-zinc-500'
+                      ? 'fill-blue-300 text-blue-300'
+                      : 'text-blue-400/70'
                   }`}
                 />
                 {lang === 'zh' ? '最愛' : 'Favs'}
                 {favorites.length > 0 && (
-                  <span className="rounded bg-white/10 px-1 font-mono text-[10px]">
+                  <span className="rounded bg-blue-400/20 px-1 font-mono text-[10px] text-blue-200">
                     {favorites.length}
                   </span>
                 )}
@@ -2102,18 +2212,18 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowSubstitutions((prev) => !prev)}
-                className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                   showSubstitutions
                     ? 'border-violet-400/50 bg-violet-500/15 text-violet-200'
-                    : 'border-white/[0.08] bg-[#12151e] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                  : 'border-rose-400/25 bg-rose-950/30 text-rose-300/75 hover:border-rose-400/40 hover:text-rose-200'
                 }`}
               >
                 {showSubstitutions ? (
                   <Eye className="h-3.5 w-3.5 text-violet-300" />
                 ) : (
-                  <EyeOff className="h-3.5 w-3.5 text-zinc-500" />
+                  <EyeOff className="h-3.5 w-3.5 text-rose-300/75" />
                 )}
-                {lang === 'zh' ? '代理' : 'Subs'}
+                {lang === 'zh' ? '代理和弦' : 'Subs'}
               </button>
             </Tooltip>
 
@@ -2129,18 +2239,18 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowFretboard((prev) => !prev)}
-                className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                   showFretboard
                     ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
-                    : 'border-white/[0.08] bg-[#12151e] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                  : 'border-rose-400/25 bg-rose-950/30 text-rose-300/75 hover:border-rose-400/40 hover:text-rose-200'
                 }`}
               >
                 {showFretboard ? (
                   <Eye className="h-3.5 w-3.5 text-amber-300" />
                 ) : (
-                  <EyeOff className="h-3.5 w-3.5 text-zinc-500" />
+                  <EyeOff className="h-3.5 w-3.5 text-rose-300/75" />
                 )}
-                {lang === 'zh' ? '指板' : 'Neck'}
+                {lang === 'zh' ? '吉他指板' : 'Neck'}
               </button>
             </Tooltip>
 
@@ -2156,18 +2266,18 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowProgression((prev) => !prev)}
-                className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                   showProgression
                     ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
-                    : 'border-white/[0.08] bg-[#12151e] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                  : 'border-rose-400/25 bg-rose-950/30 text-rose-300/75 hover:border-rose-400/40 hover:text-rose-200'
                 }`}
               >
                 {showProgression ? (
                   <Eye className="h-3.5 w-3.5 text-emerald-300" />
                 ) : (
-                  <EyeOff className="h-3.5 w-3.5 text-zinc-500" />
+                  <EyeOff className="h-3.5 w-3.5 text-rose-300/75" />
                 )}
-                {lang === 'zh' ? '草稿條' : 'Bar'}
+                {lang === 'zh' ? '進行草稿條' : 'Bar'}
                 {progression.length > 0 && (
                   <span className="rounded bg-white/10 px-1 font-mono text-[10px]">
                     {progression.length}
@@ -2176,9 +2286,9 @@ export default function App() {
               </button>
             </Tooltip>
 
-            <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#12151e] px-2.5 py-1.5 text-xs">
+            <div className="flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-white/[0.08] bg-[#12151e] px-2 py-1.5 text-xs sm:flex-none sm:gap-1.5 sm:px-2.5">
               <Radio
-                className={`h-3.5 w-3.5 ${
+                className={`h-3.5 w-3.5 shrink-0 ${
                   audioStatus === 'ready'
                     ? 'text-emerald-400'
                     : audioStatus === 'loading'
@@ -2193,7 +2303,7 @@ export default function App() {
                 id="instrument-select"
                 value={instrument}
                 onChange={(e) => handleInstrumentChange(e.target.value as InstrumentId)}
-                className="bg-transparent text-xs font-medium text-zinc-200 focus:outline-none"
+                className="w-full min-w-0 truncate bg-transparent text-[11px] font-medium text-zinc-200 focus:outline-none sm:w-auto sm:text-xs"
               >
                 <option value="acoustic_guitar_steel" className="bg-[#12151e]">
                   {t.steelGuitar}
@@ -2209,6 +2319,12 @@ export default function App() {
                 </option>
                 <option value="electric_guitar_clean" className="bg-[#12151e]">
                   {t.cleanGuitar}
+                </option>
+                <option value="overdriven_guitar" className="bg-[#12151e]">
+                  {t.overdrivenGuitar}
+                </option>
+                <option value="distortion_guitar" className="bg-[#12151e]">
+                  {t.distortionGuitar}
                 </option>
                 <option value="electric_guitar_muted" className="bg-[#12151e]">
                   {t.mutedGuitar}
@@ -2227,6 +2343,10 @@ export default function App() {
                 <span className="text-[10px] text-zinc-400">{t.audioFallback}</span>
               )}
             </div>
+            </div>
+
+            {/* Mobile Row 2: AI Coach, Circle of Fifths, Ear Trainer, Metronome & Mute */}
+            <div className="flex w-full items-center gap-1 overflow-x-auto sm:contents">
 
             {!IS_CHROME_EXTENSION && (
               <a
@@ -2252,8 +2372,9 @@ export default function App() {
             >
               <button
                 type="button"
+                data-tour="tour-ai-tools"
                 onClick={() => setShowAiCoach(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition hover:border-amber-300/70 hover:bg-amber-500/25"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-amber-400/50 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-200 transition hover:border-amber-300/70 hover:bg-amber-500/25 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs"
               >
                 <Sparkles className="h-3.5 w-3.5 text-amber-300" />
                 <span>{lang === 'zh' ? 'AI 教練' : 'AI'}</span>
@@ -2275,7 +2396,7 @@ export default function App() {
                   setShowEarTrainer(false)
                   setShowCircleOfFifths(true)
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#12151e] px-2 py-1.5 text-[11px] font-semibold text-zinc-300 transition hover:border-cyan-300/40 hover:text-cyan-100"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/[0.08] bg-[#12151e] px-2 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-cyan-300/40 hover:text-cyan-100 sm:py-1.5 sm:text-[11px]"
               >
                 <Circle className="h-3.5 w-3.5 text-cyan-300" />
                 {lang === 'zh' ? '五度圈' : '5ths'}
@@ -2297,7 +2418,7 @@ export default function App() {
                   setShowCircleOfFifths(false)
                   setShowEarTrainer(true)
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#12151e] px-2 py-1.5 text-[11px] font-semibold text-zinc-300 transition hover:border-violet-300/40 hover:text-violet-100"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/[0.08] bg-[#12151e] px-2 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-violet-300/40 hover:text-violet-100 sm:py-1.5 sm:text-[11px]"
               >
                 <Headphones className="h-3.5 w-3.5 text-violet-300" />
                 {lang === 'zh' ? '練耳' : 'Ear'}
@@ -2305,7 +2426,8 @@ export default function App() {
             </Tooltip>
 
             {/* Standalone Metronome (practice with click without playing progression) */}
-            <div className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#12151e] p-0.5">
+            <div className="ml-auto flex shrink-0 items-end gap-1 sm:flex-wrap sm:gap-2">
+            <div className="inline-flex flex-wrap items-end gap-1">
               <Tooltip
                 side="bottom"
                 title={lang === 'zh' ? '獨立節拍器' : 'Standalone Metronome'}
@@ -2322,16 +2444,14 @@ export default function App() {
                     setStandaloneMetronome((v) => !v)
                   }}
                   aria-pressed={standaloneMetronome}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-medium transition sm:px-2.5 sm:py-1.5 sm:text-xs ${
                     standaloneMetronome
-                      ? 'bg-emerald-500/25 text-emerald-200'
-                      : 'text-zinc-300 hover:text-emerald-200'
+                      ? 'border-cyan-400/70 bg-cyan-950/60 text-cyan-200'
+                      : 'border-cyan-400/70 bg-cyan-950/60 text-cyan-200 hover:border-cyan-300'
                   }`}
                 >
                   <Timer
-                    className={`h-3.5 w-3.5 ${
-                      standaloneMetronome ? 'text-emerald-300' : 'text-zinc-400'
-                    }`}
+                    className="h-3.5 w-3.5 text-cyan-300"
                   />
                   {lang === 'zh' ? '節拍器' : 'Click'}
                   {standaloneMetronome && (
@@ -2347,7 +2467,7 @@ export default function App() {
               </Tooltip>
 
               {standaloneMetronome && (
-                <div className="inline-flex items-center gap-1 pr-1 font-mono text-[10.5px] text-zinc-300">
+                <div className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/35 bg-cyan-950/30 px-1.5 py-1 font-mono text-[10.5px] text-zinc-300">
                   <button
                     type="button"
                     onClick={() => setBpm((b) => Math.max(40, b - 5))}
@@ -2422,10 +2542,10 @@ export default function App() {
                 type="button"
                 onClick={() => setGlobalMuted((m) => !m)}
                 aria-pressed={globalMuted}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition ${
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-medium transition sm:px-2.5 sm:py-1.5 sm:text-xs ${
                   globalMuted
-                    ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
-                    : 'border-white/[0.08] bg-[#12151e] text-zinc-300 hover:border-white/25 hover:text-zinc-100'
+                    ? 'border-rose-400/65 bg-rose-950/50 text-rose-200'
+                    : 'border-rose-400/65 bg-rose-950/50 text-rose-200 hover:border-rose-300'
                 }`}
               >
                 {globalMuted ? (
@@ -2435,60 +2555,16 @@ export default function App() {
                   </>
                 ) : (
                   <>
-                    <Volume2 className="h-3.5 w-3.5 text-zinc-400" />
+                    <Volume2 className="h-3.5 w-3.5 text-rose-300" />
                     {lang === 'zh' ? '靜音' : 'Mute'}
                   </>
                 )}
               </button>
             </Tooltip>
 
-            <Tooltip
-              side="bottom"
-              title={t.guideTitle}
-              desc={
-                lang === 'zh'
-                  ? '查看快速操作指南與鍵盤快捷鍵（空白鍵播放、方向鍵瀏覽）。'
-                  : 'Open quick-start guide and keyboard shortcuts.'
-              }
-            >
-              <button
-                type="button"
-                onClick={() => setShowGuide(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#12151e] px-2 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-amber-400/40 hover:text-amber-200"
-              >
-                <HelpCircle className="h-3.5 w-3.5 text-amber-400" />
-                <span className="hidden md:inline">{lang === 'zh' ? '說明' : 'Help'}</span>
-              </button>
-            </Tooltip>
+            </div>
+            </div>
 
-            <Tooltip
-              side="bottom"
-              title={lang === 'zh' ? '切換介面語言' : 'Switch Language'}
-              desc={lang === 'zh' ? '在繁體中文與英文介面之間切換。' : 'Toggle between Traditional Chinese and English.'}
-            >
-              <button
-                type="button"
-                onClick={() => setLang((prev) => (prev === 'zh' ? 'en' : 'zh'))}
-                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#12151e] px-2.5 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-white/20 hover:bg-zinc-800/80"
-              >
-                <Globe className="h-3.5 w-3.5 text-amber-400" />
-                {lang === 'zh' ? '中/EN' : 'EN/中'}
-              </button>
-            </Tooltip>
-
-            <AuthAccountButton
-              lang={lang}
-              user={authUser}
-              authLoading={authLoading}
-              syncStatus={syncStatus}
-              syncError={syncError}
-              isFirebaseReady={isFirebaseConfigured}
-              onSignIn={() => void handleGoogleSignIn()}
-              onSignOut={() => void handleGoogleSignOut()}
-              onRetrySync={() => {
-                if (authUser) void runCloudSync(authUser.uid)
-              }}
-            />
             </div>
           )}
         </div>
@@ -2601,6 +2677,7 @@ export default function App() {
             {showFretboard && (
               <Fretboard
                 lang={lang}
+                tourStep={showSpotlightTour ? spotlightTourStep : null}
                 rootKey={rootKey}
                 soundingChordSymbol={activeSoundingChord}
                 shapeChordSymbol={activeShapeChord}
@@ -2657,13 +2734,14 @@ export default function App() {
                   void audioEngine.strumChord(midis, { arpeggio: true })
                 }
                 onPlayNote={(soundingMidi) => void audioEngine.playNote(soundingMidi)}
+                onStartInteractiveNote={(soundingMidi) => audioEngine.startInteractiveNote(soundingMidi)}
               />
             )}
           </div>
 
           {/* Right Docked Sidebar: Substitutions Drawer (doesn't push Fretboard down on wide screens) */}
           {showSubstitutions && (
-            <div className="w-full shrink-0 xl:w-[340px] 2xl:w-[370px]">
+            <div data-tour="tour-substitutions" className="w-full shrink-0 xl:w-[340px] 2xl:w-[370px]">
               <SubstitutionDrawer
                 lang={lang}
                 targetRoman={selectedDiatonic.roman}
@@ -2679,9 +2757,9 @@ export default function App() {
           )}
         </div>
 
-        {/* Shared Bottom Progression Bar (available in both Studio & YouTube Practice tabs) */}
+        {/* Shared Bottom Progression Bar (sticky at bottom on desktop >=1024x640, inline on portrait & landscape phones) */}
         {showProgression && (
-          <div className="mt-3">
+          <div data-tour="tour-progression" className="mt-3 [@media(min-width:1024px)_and_(min-height:640px)]:sticky [@media(min-width:1024px)_and_(min-height:640px)]:bottom-2 [@media(min-width:1024px)_and_(min-height:640px)]:z-30">
             <ProgressionBar
               lang={lang}
               activeSection={activeSection}
@@ -2864,7 +2942,23 @@ export default function App() {
       </footer>
 
       {showGuide && (
-        <GuideModal lang={lang} onClose={() => setShowGuide(false)} />
+        <GuideModal
+          lang={lang}
+          onClose={() => setShowGuide(false)}
+          onStartTour={startSpotlightTour}
+        />
+      )}
+
+      {showSpotlightTour && (
+        <SpotlightTour
+          lang={lang}
+          mode={workspaceTab}
+          step={spotlightTourStep}
+          onStepChange={handleSpotlightStepChange}
+          onSwitchToYoutubeTour={switchToYoutubeSpotlightTour}
+          onClose={() => setShowSpotlightTour(false)}
+          onOpenGuide={() => setShowGuide(true)}
+        />
       )}
 
       {showAiCoach && (

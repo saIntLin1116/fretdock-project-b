@@ -110,6 +110,13 @@ export function KeyExplorer({
     setSearchHighlightIdx(0)
   }, [searchQuery])
 
+  // Auto-expand extensions panel when keyboard navigation (ArrowDown / ArrowUp) enters an extension row
+  useEffect(() => {
+    if (kbNavVisible && (kbNavRow === 'diatonicExt' || kbNavRow === 'alteredExt')) {
+      setShowCompactExt(true)
+    }
+  }, [kbNavVisible, kbNavRow])
+
   const commitQuickChord = (symbol: string) => {
     onSelectQuickChord(symbol)
     setSearchQuery('')
@@ -160,7 +167,7 @@ export function KeyExplorer({
         : 'Natural Minor'
 
   return (
-    <section className="rounded-2xl border border-white/[0.08] bg-[#12151e] p-2.5 sm:p-3.5 landscape-short:p-2 shadow-xl">
+    <section data-tour="tour-key-explorer" className="rounded-2xl border border-white/[0.08] bg-[#12151e] p-2.5 sm:p-3.5 landscape-short:p-2 shadow-xl">
       {/* === COMPACT SIDE PANEL LAYOUT (< 640px) === */}
       <div className="sm:hidden">
         {/* Single-line Key / Mode / Complexity dropdowns + Extensions toggle */}
