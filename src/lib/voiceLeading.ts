@@ -1,6 +1,6 @@
 import type { ProgressionSlot } from '../components/ProgressionBar'
 import { transposeChordSymbol, type TuningId } from './musicTheory'
-import { getGuitarVoicings } from './voicings'
+import { buildCustomVoicing, getGuitarVoicings } from './voicings'
 
 export interface VoiceLeadingOptions {
   capo: number
@@ -27,6 +27,24 @@ function candidatesForSlot(
   slot: ProgressionSlot,
   { capo, tuningId, preferFlats }: VoiceLeadingOptions,
 ): Candidate[] {
+  if (slot.customFrets) {
+    const voicing = buildCustomVoicing(slot.customFrets, tuningId)
+    const playedFrets = voicing.frets.filter(
+      (fret): fret is number => fret !== null,
+    )
+    return [
+      {
+        index: slot.voicingIndex ?? 0,
+        fretCenter: playedFrets.length
+          ? playedFrets.reduce((sum, fret) => sum + fret, 0) / playedFrets.length
+          : null,
+        topMidi: voicing.midiNotes.length
+          ? Math.max(...voicing.midiNotes) + capo
+          : null,
+        midiNotes: voicing.midiNotes.map((midi) => midi + capo),
+      },
+    ]
+  }
   const shape = transposeChordSymbol(slot.symbol, -capo, preferFlats)
   const { voicings } = getGuitarVoicings(
     shape,

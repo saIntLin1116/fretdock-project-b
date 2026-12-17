@@ -20,8 +20,7 @@ export const STRING_SET_INDICES: Record<
   '6-5-4-3': [0, 1, 2, 3],
 }
 
-export type PositionLockPreset =
-  | 'free'
+export type SinglePositionLockPreset =
   | 'pos_0_4'
   | 'pos_3_7'
   | 'pos_5_9'
@@ -30,8 +29,23 @@ export type PositionLockPreset =
   | 'pos_12_16'
   | 'pos_17_21'
 
+export const SINGLE_POSITION_PRESET_ORDER: readonly SinglePositionLockPreset[] = [
+  'pos_0_4',
+  'pos_3_7',
+  'pos_5_9',
+  'pos_7_12',
+  'pos_9_14',
+  'pos_12_16',
+  'pos_17_21',
+]
+
+export type PositionLockPreset =
+  | 'free'
+  | SinglePositionLockPreset
+  | (string & {})
+
 export const POSITION_BOUNDS: Record<
-  Exclude<PositionLockPreset, 'free'>,
+  SinglePositionLockPreset,
   [number, number]
 > = {
   pos_0_4: [0, 4],
@@ -41,6 +55,86 @@ export const POSITION_BOUNDS: Record<
   pos_9_14: [9, 14],
   pos_12_16: [12, 16],
   pos_17_21: [17, 21],
+}
+
+export function isSinglePositionLockPreset(
+  value: unknown,
+): value is SinglePositionLockPreset {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(POSITION_BOUNDS, value)
+  )
+}
+
+export function parsePositionLock(
+  lock?: PositionLockPreset | null,
+): SinglePositionLockPreset[] {
+  if (!lock || lock === 'free') return []
+  const parts = String(lock)
+    .split('+')
+    .filter(isSinglePositionLockPreset)
+  if (parts.length === 0) return []
+  const set = new Set(parts)
+  return SINGLE_POSITION_PRESET_ORDER.filter((p) => set.has(p))
+}
+
+export function formatPositionLock(
+  presets: readonly SinglePositionLockPreset[],
+): PositionLockPreset {
+  if (presets.length === 0) return 'free'
+  const set = new Set(presets)
+  const ordered = SINGLE_POSITION_PRESET_ORDER.filter((p) => set.has(p))
+  if (ordered.length === 0) return 'free'
+  return ordered.join('+')
+}
+
+export function togglePositionLockPreset(
+  current: PositionLockPreset,
+  clicked: 'free' | SinglePositionLockPreset,
+  shiftKey: boolean,
+): PositionLockPreset {
+  if (clicked === 'free') return 'free'
+  if (!shiftKey) return clicked
+  const selected = new Set(parsePositionLock(current))
+  if (selected.has(clicked)) {
+    selected.delete(clicked)
+  } else {
+    selected.add(clicked)
+  }
+  return formatPositionLock([...selected])
+}
+
+export function isValidPositionLock(value: unknown): value is PositionLockPreset {
+  if (value === 'free') return true
+  if (typeof value !== 'string' || value.length === 0) return false
+  const parts = value.split('+')
+  return parts.length > 0 && parts.every(isSinglePositionLockPreset)
+}
+
+/**
+ * Returns merged contiguous [min, max] fret intervals for a PositionLockPreset.
+ * Overlapping or adjacent integer intervals (e.g. [0,4] + [5,9] or [0,4] + [3,7])
+ * are merged into a single contiguous range so voicings spanning across the boundary
+ * inside the union are properly included.
+ */
+export function getPositionLockRanges(
+  lock?: PositionLockPreset | null,
+): [number, number][] {
+  const presets = parsePositionLock(lock)
+  if (presets.length === 0) return []
+  const raw = presets
+    .map((p) => POSITION_BOUNDS[p])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const merged: [number, number][] = []
+  for (const [min, max] of raw) {
+    const prev = merged[merged.length - 1]
+    if (prev && min <= prev[1] + 1) {
+      prev[1] = Math.max(prev[1], max)
+    } else {
+      merged.push([min, max])
+    }
+  }
+  return merged
 }
 
 export interface GuitarVoicing {
@@ -926,12 +1020,15 @@ export function getGuitarVoicings(
     }
   }
 
+  const selectedPositionPresets = parsePositionLock(positionLock)
+  const needsHighFretVoicings =
+    selectedPositionPresets.includes('pos_12_16') ||
+    selectedPositionPresets.includes('pos_17_21')
+
   if (
     stringSet === 'all' &&
     !isDrop2Only &&
-    (combined.length === 0 ||
-      positionLock === 'pos_12_16' ||
-      positionLock === 'pos_17_21')
+    (combined.length === 0 || needsHighFretVoicings)
   ) {
     const seen = new Set(combined.map((voicing) => getVoicingDedupeKey(voicing.frets)))
     for (const set of ['4-3-2-1', '5-4-3-2', '6-5-4-3'] as const) {
@@ -945,22 +1042,111 @@ export function getGuitarVoicings(
     }
   }
 
-  if (positionLock === 'free' || combined.length === 0) {
+  const lockRanges = getPositionLockRanges(positionLock)
+  if (lockRanges.length === 0 || combined.length === 0) {
     return { voicings: combined, hasExactMatchInPosition: true }
   }
 
-  const [min, max] = POSITION_BOUNDS[positionLock]
+  const scoreForRanges = (v: GuitarVoicing) =>
+    Math.min(...lockRanges.map(([min, max]) => scoreVoicingForRange(v, min, max)))
 
   const inRange = combined
-    .filter((v) => v.minFret >= min && v.maxFret <= max)
-    .sort((a, b) => scoreVoicingForRange(a, min, max) - scoreVoicingForRange(b, min, max))
+    .filter((v) =>
+      lockRanges.some(([min, max]) => v.minFret >= min && v.maxFret <= max),
+    )
+    .sort((a, b) => scoreForRanges(a) - scoreForRanges(b))
 
   if (inRange.length > 0) {
     return { voicings: inRange, hasExactMatchInPosition: true }
   }
 
   const nearest = [...combined].sort(
-    (a, b) => scoreVoicingForRange(a, min, max) - scoreVoicingForRange(b, min, max),
+    (a, b) => scoreForRanges(a) - scoreForRanges(b),
   )
   return { voicings: nearest, hasExactMatchInPosition: false }
+}
+
+/**
+ * Build a GuitarVoicing directly from a user-edited 6-string fret array
+ * (string 6 low -> string 1 high, null = muted, 0 = open).
+ */
+export function buildCustomVoicing(
+  rawFrets: (number | null)[],
+  tuningId: TuningId = 'standard',
+): GuitarVoicing {
+  const tuningMidi = GUITAR_TUNINGS[tuningId]?.midi ?? STANDARD_TUNING_MIDI
+  const frets: (number | null)[] = Array.from({ length: 6 }, (_, i) => {
+    const f = rawFrets[i]
+    return typeof f === 'number' && Number.isFinite(f) && f >= 0 ? Math.round(f) : null
+  })
+  const nonOpen = frets.filter((f): f is number => f !== null && f > 0)
+  const minFret = nonOpen.length > 0 ? Math.min(...nonOpen) : 0
+  const maxFret = nonOpen.length > 0 ? Math.max(...nonOpen) : 0
+  const midiNotes = frets
+    .map((f, i) => (f !== null ? tuningMidi[i] + f : null))
+    .filter((m): m is number => m !== null)
+    .sort((a, b) => a - b)
+
+  return {
+    frets,
+    fingers: frets.map(() => 0),
+    barres: [],
+    minFret,
+    maxFret,
+    midiNotes,
+    type: 'standard',
+  }
+}
+
+/**
+ * Compute sounding MIDI notes for a custom 6-string fret array with capo offset.
+ */
+export function getCustomFretsSoundingMidi(
+  rawFrets: (number | null)[],
+  tuningId: TuningId = 'standard',
+  capo = 0,
+): number[] {
+  const v = buildCustomVoicing(rawFrets, tuningId)
+  return v.midiNotes.map((m) => m + capo)
+}
+
+const SHARP_PC = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+const FLAT_PC = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B']
+
+/**
+ * Return unique sounding pitch-class names (low to high) for a custom fret array.
+ */
+export function getCustomFretsNoteNames(
+  rawFrets: (number | null)[],
+  tuningId: TuningId = 'standard',
+  capo = 0,
+  preferFlats = false,
+): string[] {
+  const midis = getCustomFretsSoundingMidi(rawFrets, tuningId, capo)
+  const table = preferFlats ? FLAT_PC : SHARP_PC
+  const seen = new Set<number>()
+  const names: string[] = []
+  for (const m of midis) {
+    const chroma = ((m % 12) + 12) % 12
+    if (!seen.has(chroma)) {
+      seen.add(chroma)
+      names.push(table[chroma])
+    }
+  }
+  return names
+}
+
+/**
+ * Fallback display symbol when a user-dragged voicing cannot be named by chord detection.
+ */
+export function formatCustomChordFallbackLabel(
+  rawFrets: (number | null)[],
+  tuningId: TuningId = 'standard',
+  capo = 0,
+  preferFlats = false,
+): string {
+  const notes = getCustomFretsNoteNames(rawFrets, tuningId, capo, preferFlats)
+  if (notes.length === 0) return 'N.C.'
+  if (notes.length === 1) return `${notes[0]}(note)`
+  return `${notes[0]}(custom)`
 }

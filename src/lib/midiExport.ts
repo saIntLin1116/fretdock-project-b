@@ -11,7 +11,7 @@ import {
   type RhythmId,
   type TimeSignature,
 } from './rhythms'
-import { getGuitarVoicings } from './voicings'
+import { getCustomFretsSoundingMidi, getGuitarVoicings } from './voicings'
 import {
   getBassMidiForBeat,
   getDrumHitsForBeat,
@@ -160,18 +160,25 @@ export function buildProgressionMidi(options: MidiExportOptions): Uint8Array {
   for (let slotIndex = 0; slotIndex < slots.length; slotIndex++) {
     const slot = slots[slotIndex]
     const slotBeats = slot.beats ?? 2
-    const shapeSym = transposeChordSymbol(slot.symbol, -capo, preferFlats)
-    const voicings = getGuitarVoicings(
-      shapeSym,
-      slot.voicingFilter ?? 'all',
-      slot.positionLock ?? 'free',
-      tuningId,
-      slot.stringSetFilter ?? 'all',
-    ).voicings
-    const voicing = voicings[slot.voicingIndex ?? 0] ?? voicings[0]
-    const midiNotes = voicing?.midiNotes.length
-      ? voicing.midiNotes.map((midi) => midi + capo)
-      : getFallbackChordMidi(slot.symbol)
+    let midiNotes: number[]
+    if (slot.customFrets) {
+      const customMidis = getCustomFretsSoundingMidi(slot.customFrets, tuningId, capo)
+      midiNotes =
+        customMidis.length > 0 ? customMidis : getFallbackChordMidi(slot.symbol)
+    } else {
+      const shapeSym = transposeChordSymbol(slot.symbol, -capo, preferFlats)
+      const voicings = getGuitarVoicings(
+        shapeSym,
+        slot.voicingFilter ?? 'all',
+        slot.positionLock ?? 'free',
+        tuningId,
+        slot.stringSetFilter ?? 'all',
+      ).voicings
+      const voicing = voicings[slot.voicingIndex ?? 0] ?? voicings[0]
+      midiNotes = voicing?.midiNotes.length
+        ? voicing.midiNotes.map((midi) => midi + capo)
+        : getFallbackChordMidi(slot.symbol)
+    }
     const slotEndTick = Math.round((cursorBeats + slotBeats) * ticksPerBeat)
     const slotEvents = resolveSlotRhythmEvents(
       rhythmId,

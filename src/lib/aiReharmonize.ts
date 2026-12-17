@@ -323,7 +323,7 @@ function validateAndSanitizeChords(
 }
 
 function buildPrompts(params: {
-  chords: { symbol: string; beats?: number }[]
+  chords: { symbol: string; beats?: number; customNotes?: string[] }[]
   rootKey: RootKey
   mode: Mode
   style: AiStyleId
@@ -352,7 +352,13 @@ function buildPrompts(params: {
   ].join('\n')
 
   const progText = params.chords
-    .map((c, idx) => `${idx + 1}. ${c.symbol} (${c.beats ?? 4} beats)`)
+    .map((c, idx) => {
+      const notesHint =
+        c.customNotes && c.customNotes.length > 0
+          ? ` [custom voicing notes: ${c.customNotes.join(', ')}]`
+          : ''
+      return `${idx + 1}. ${c.symbol}${notesHint} (${c.beats ?? 4} beats)`
+    })
     .join(', ')
 
   const userPrompt = [
@@ -528,7 +534,7 @@ function parseRawResult(
 }
 
 function buildLocalSmartReharmonize(params: {
-  chords: { symbol: string; beats?: number }[]
+  chords: { symbol: string; beats?: number; customNotes?: string[] }[]
   rootKey: RootKey
   mode: Mode
   style: AiStyleId
@@ -565,14 +571,16 @@ function buildLocalSmartReharmonize(params: {
   if (taskMode === 'voicelead') {
     chords.forEach((slot) => {
       const parsed = Chord.get(normalizeSymbol(slot.symbol))
-      const tonic = parsed.tonic || rootKey
+      const tonic = parsed.tonic || slot.customNotes?.[0] || rootKey
       const beats = slot.beats ?? 4
       const upgraded =
-        parsed.notes.length <= 3
-          ? parsed.quality === 'Minor'
-            ? `${tonic}m7`
-            : `${tonic}maj7`
-          : normalizeSymbol(slot.symbol)
+        parsed.notes.length === 0
+          ? `${tonic}maj7`
+          : parsed.notes.length <= 3
+            ? parsed.quality === 'Minor'
+              ? `${tonic}m7`
+              : `${tonic}maj7`
+            : normalizeSymbol(slot.symbol)
       out.push({
         symbol: upgraded,
         beats,
@@ -585,12 +593,16 @@ function buildLocalSmartReharmonize(params: {
   } else {
     chords.forEach((slot, idx) => {
       const parsed = Chord.get(normalizeSymbol(slot.symbol))
-      const tonic = parsed.tonic || rootKey
+      const tonic = parsed.tonic || slot.customNotes?.[0] || rootKey
       const quality = parsed.quality
       const beats = slot.beats ?? 4
       const isLast = idx === chords.length - 1
       const nextSlot = chords[idx + 1]
-      const nextTonic = nextSlot ? Chord.get(normalizeSymbol(nextSlot.symbol)).tonic : null
+      const nextTonic = nextSlot
+        ? Chord.get(normalizeSymbol(nextSlot.symbol)).tonic ||
+          nextSlot.customNotes?.[0] ||
+          null
+        : null
 
       if (style === 'citypop') {
         if (quality === 'Minor') {
@@ -831,7 +843,7 @@ function buildLocalSmartReharmonize(params: {
 }
 
 export async function requestAiReharmonize(params: {
-  chords: { symbol: string; beats?: number }[]
+  chords: { symbol: string; beats?: number; customNotes?: string[] }[]
   rootKey: RootKey
   mode: Mode
   tuningId: TuningId

@@ -66,6 +66,8 @@ export interface ProgressionSlot {
   positionLock?: PositionLockPreset
   /** Per-slot four-string set filter */
   stringSetFilter?: StringSetFilter
+  /** Optional custom 6-string frets created by dragging notes on the fretboard (string 6..1, null = muted) */
+  customFrets?: (number | null)[]
 }
 
 export type SectionId = 'A' | 'B'
@@ -448,13 +450,9 @@ export function ProgressionBar({
               type="button"
               onClick={onToggleMetronome}
               aria-pressed={metronomeEnabled}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-                metronomeEnabled
-                  ? 'border-cyan-400/75 bg-cyan-500/20 text-cyan-100 shadow-[0_0_12px_-3px_rgba(34,211,238,0.65)]'
-                  : 'border-white/[0.14] bg-[#141926] text-zinc-200 hover:border-cyan-400/50 hover:text-cyan-200'
-              }`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/70 bg-cyan-950/60 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:border-cyan-300"
             >
-              <Timer className={`h-3.5 w-3.5 ${metronomeEnabled ? 'text-cyan-300' : 'text-zinc-400'}`} />
+              <Timer className="h-3.5 w-3.5 text-cyan-300" />
               <span>
                 {lang === 'zh'
                   ? metronomeEnabled
@@ -752,7 +750,7 @@ export function ProgressionBar({
               <button key={ts} type="button" onClick={() => onChangeTimeSignature(ts)} className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold transition ${timeSignature === ts ? 'bg-amber-500/25 text-amber-200' : 'text-zinc-400 hover:text-zinc-200'}`}>{ts}</button>
             ))}
           </div>
-          <div className={`inline-flex items-center overflow-hidden rounded-lg border transition ${metronomeEnabled ? 'border-amber-400/60 bg-amber-500/15' : 'border-white/[0.08] bg-[#0b0d12]'}`}>
+          <div className="inline-flex items-center overflow-hidden rounded-lg border border-cyan-400/70 bg-cyan-950/60 transition">
             <Tooltip
               title={t.metronomeLabel}
               desc={
@@ -766,12 +764,12 @@ export function ProgressionBar({
                 onClick={onToggleMetronome}
                 aria-label={t.metronomeLabel}
                 aria-pressed={metronomeEnabled}
-                className={`inline-flex items-center justify-center px-2 py-1.5 text-xs font-medium transition ${metronomeEnabled ? 'text-amber-200 hover:bg-amber-500/20' : 'text-zinc-400 hover:text-zinc-200'}`}
+                className="inline-flex items-center justify-center px-2 py-1.5 text-xs font-medium text-cyan-200 transition hover:bg-cyan-900/60 hover:text-cyan-100"
               >
-                <Timer className="h-3.5 w-3.5" />
+                <Timer className="h-3.5 w-3.5 text-cyan-300" />
               </button>
             </Tooltip>
-            <select value={metronomeAccent} onChange={(e) => onChangeMetronomeAccent(Number(e.target.value) as MetronomeAccent)} aria-label={t.metronomeLabel} className={`border-l bg-transparent px-1.5 py-1.5 font-mono text-[11px] font-medium focus:outline-none ${metronomeEnabled ? 'border-amber-400/35 text-amber-100' : 'border-white/[0.08] text-zinc-400 hover:text-zinc-200'}`}>
+            <select value={metronomeAccent} onChange={(e) => onChangeMetronomeAccent(Number(e.target.value) as MetronomeAccent)} aria-label={t.metronomeLabel} className="border-l border-cyan-400/35 bg-transparent px-1.5 py-1.5 font-mono text-[11px] font-medium text-cyan-200 hover:text-cyan-100 focus:outline-none">
               <option value={4} className="bg-[#12151e] text-zinc-200">{t.accent4}</option>
               <option value={3} className="bg-[#12151e] text-zinc-200">{t.accent3}</option>
               <option value={1} className="bg-[#12151e] text-zinc-200">{t.accent1}</option>

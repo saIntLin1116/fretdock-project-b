@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
   Check,
@@ -28,7 +28,11 @@ import {
   type AiStyleId,
 } from '../lib/aiReharmonize'
 import type { Mode, RootKey, TuningId } from '../lib/musicTheory'
-import { getGuitarVoicings } from '../lib/voicings'
+import {
+  buildCustomVoicing,
+  getCustomFretsNoteNames,
+  getGuitarVoicings,
+} from '../lib/voicings'
 import type { ProgressionSlot } from './ProgressionBar'
 
 interface AiCoachModalProps {
@@ -48,6 +52,50 @@ interface AiCoachModalProps {
   onLoadStarterProgression: () => void
 }
 
+interface AiCoachLastSession {
+  style: AiStyleId
+  taskMode: AiTaskMode
+  prompt: string
+  result: AiReharmonizeResult | null
+  applied: boolean
+  snapshotBeforeApply: ProgressionSlot[] | null
+}
+
+const AI_COACH_SESSION_KEY = 'fretcraft_ai_coach_last_session_v1'
+let cachedAiCoachSession: AiCoachLastSession | null = null
+
+function loadAiCoachSession(): AiCoachLastSession | null {
+  if (cachedAiCoachSession) return cachedAiCoachSession
+  try {
+    const raw = window.sessionStorage.getItem(AI_COACH_SESSION_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<AiCoachLastSession>
+    if (!parsed || typeof parsed !== 'object') return null
+    cachedAiCoachSession = {
+      style: (parsed.style as AiStyleId) || 'citypop',
+      taskMode: parsed.taskMode === 'voicelead' ? 'voicelead' : 'reharmonize',
+      prompt: typeof parsed.prompt === 'string' ? parsed.prompt : '',
+      result: parsed.result ?? null,
+      applied: Boolean(parsed.applied),
+      snapshotBeforeApply: Array.isArray(parsed.snapshotBeforeApply)
+        ? parsed.snapshotBeforeApply
+        : null,
+    }
+    return cachedAiCoachSession
+  } catch {
+    return null
+  }
+}
+
+function saveAiCoachSession(session: AiCoachLastSession): void {
+  cachedAiCoachSession = session
+  try {
+    window.sessionStorage.setItem(AI_COACH_SESSION_KEY, JSON.stringify(session))
+  } catch {
+    // Ignore storage quota or private mode errors; in-memory cache still preserves state.
+  }
+}
+
 export function AiCoachModal({
   lang,
   rootKey,
@@ -64,29 +112,72 @@ export function AiCoachModal({
   onRestoreSlots,
   onLoadStarterProgression,
 }: AiCoachModalProps) {
-  const [style, setStyle] = useState<AiStyleId>('citypop')
-  const [taskMode, setTaskMode] = useState<AiTaskMode>('reharmonize')
-  const [prompt, setPrompt] = useState('')
+  const initialSession = useMemo(() => loadAiCoachSession(), [])
+  const [style, setStyle] = useState<AiStyleId>(() => initialSession?.style ?? 'citypop')
+  const [taskMode, setTaskMode] = useState<AiTaskMode>(
+    () => initialSession?.taskMode ?? 'reharmonize',
+  )
+  const [prompt, setPrompt] = useState(() => initialSession?.prompt ?? '')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [result, setResult] = useState<AiReharmonizeResult | null>(null)
-  const [applied, setApplied] = useState(false)
+  const [result, setResult] = useState<AiReharmonizeResult | null>(
+    () => initialSession?.result ?? null,
+  )
+  const [applied, setApplied] = useState(() => initialSession?.applied ?? false)
   const [snapshotBeforeApply, setSnapshotBeforeApply] = useState<ProgressionSlot[] | null>(
-    null,
+    () => initialSession?.snapshotBeforeApply ?? null,
   )
   const [showSettings, setShowSettings] = useState(false)
   const [settings, setSettings] = useState<AiClientSettings>(() => loadAiSettings())
+  const resultPanelRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    saveAiCoachSession({
+      style,
+      taskMode,
+      prompt,
+      result,
+      applied,
+      snapshotBeforeApply,
+    })
+  }, [style, taskMode, prompt, result, applied, snapshotBeforeApply])
+
+  useEffect(() => {
+    if (initialSession?.result && resultPanelRef.current) {
+      resultPanelRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [initialSession])
 
   const zh = lang === 'zh'
 
+  const preferFlats = ['F', 'Bb', 'Eb', 'Ab', 'Db'].includes(rootKey)
+
   const effectiveChords = useMemo(
-    () => slots.map((s) => ({ symbol: s.symbol, beats: s.beats ?? 4 })),
-    [slots],
+    () =>
+      slots.map((s) => ({
+        symbol: s.symbol,
+        beats: s.beats ?? 4,
+        ...(s.customFrets
+          ? {
+              customNotes: getCustomFretsNoteNames(
+                s.customFrets,
+                tuningId,
+                0,
+                preferFlats,
+              ),
+            }
+          : {}),
+      })),
+    [slots, tuningId, preferFlats],
   )
 
   const anchorFret = useMemo(() => {
     const first = slots[0]
     if (!first) return undefined
+    if (first.customFrets) {
+      const cv = buildCustomVoicing(first.customFrets, tuningId)
+      return (cv.minFret + cv.maxFret) / 2
+    }
     const { voicings } = getGuitarVoicings(
       first.symbol,
       first.voicingFilter ?? 'all',
@@ -281,6 +372,7 @@ export function AiCoachModal({
                 aria-selected={taskMode === tab.id}
                 disabled={loading}
                 onClick={() => {
+                  if (tab.id === taskMode) return
                   setTaskMode(tab.id)
                   setResult(null)
                   setError(null)
@@ -552,7 +644,10 @@ export function AiCoachModal({
 
           {/* AI Result Panel */}
           {result && (
-            <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#0b0d12] p-4">
+            <div
+              ref={resultPanelRef}
+              className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#0b0d12] p-4"
+            >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-zinc-100">{result.title}</h3>

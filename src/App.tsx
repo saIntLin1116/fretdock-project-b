@@ -37,6 +37,8 @@ import {
   type TuningId,
 } from './lib/musicTheory'
 import {
+  buildCustomVoicing,
+  getCustomFretsSoundingMidi,
   getGuitarVoicings,
   type PositionLockPreset,
   type StringSetFilter,
@@ -294,6 +296,22 @@ export default function App() {
 
   const primarySelectedSlotId =
     selectedSlotIds.length === 1 ? selectedSlotIds[0] : null
+
+  const primarySelectedSlot = useMemo(
+    () =>
+      primarySelectedSlotId
+        ? progression.find((s) => s.id === primarySelectedSlotId) ?? null
+        : null,
+    [primarySelectedSlotId, progression],
+  )
+
+  const activeCustomVoicing = useMemo(
+    () =>
+      primarySelectedSlot?.customFrets
+        ? buildCustomVoicing(primarySelectedSlot.customFrets, tuningId)
+        : null,
+    [primarySelectedSlot, tuningId],
+  )
 
   // Panel visibility toggles & Favorites / Guide
   const [showSubstitutions, setShowSubstitutions] = useState<boolean>(false)
@@ -790,19 +808,30 @@ export default function App() {
       setVoicingIndex(slotVIdx)
       setStringSetFilter(slotStringSet)
 
-      const shapeSym = transposeChordSymbol(slot.symbol, -curCapo, curFlats)
-      const list = getGuitarVoicings(
-        shapeSym,
-        slotFilter,
-        slotLock,
-        curTuning,
-        slotStringSet,
-      ).voicings
-      const v = list[slotVIdx] ?? list[0]
-      const midiNotes =
-        v && v.midiNotes.length > 0
-          ? v.midiNotes.map((m) => m + curCapo)
-          : getFallbackChordMidi(slot.symbol)
+      let midiNotes: number[]
+      if (slot.customFrets) {
+        const customMidis = getCustomFretsSoundingMidi(
+          slot.customFrets,
+          curTuning,
+          curCapo,
+        )
+        midiNotes =
+          customMidis.length > 0 ? customMidis : getFallbackChordMidi(slot.symbol)
+      } else {
+        const shapeSym = transposeChordSymbol(slot.symbol, -curCapo, curFlats)
+        const list = getGuitarVoicings(
+          shapeSym,
+          slotFilter,
+          slotLock,
+          curTuning,
+          slotStringSet,
+        ).voicings
+        const v = list[slotVIdx] ?? list[0]
+        midiNotes =
+          v && v.midiNotes.length > 0
+            ? v.midiNotes.map((m) => m + curCapo)
+            : getFallbackChordMidi(slot.symbol)
+      }
 
       const beatSec = curTimeSig === '6/8' ? 30 / bpm : 60 / bpm
       const barStep =
@@ -1312,15 +1341,17 @@ export default function App() {
     }
 
     void audioEngine.strumChord(
-      getSoundingMidiNotes(
-        slot.symbol,
-        slotIdx,
-        slotFilter,
-        slotLock,
-        capo,
-        tuningId,
-        slotStringSet,
-      ),
+      slot.customFrets
+        ? getCustomFretsSoundingMidi(slot.customFrets, tuningId, capo)
+        : getSoundingMidiNotes(
+            slot.symbol,
+            slotIdx,
+            slotFilter,
+            slotLock,
+            capo,
+            tuningId,
+            slotStringSet,
+          ),
     )
   }
 
@@ -1378,7 +1409,7 @@ export default function App() {
       setProgression((prev) =>
         prev.map((s) =>
           idSet.has(s.id)
-            ? { ...s, voicingFilter: nextFilter, voicingIndex: 0 }
+            ? { ...s, voicingFilter: nextFilter, voicingIndex: 0, customFrets: undefined }
             : s,
         ),
       )
@@ -1396,7 +1427,7 @@ export default function App() {
       setProgression((prev) =>
         prev.map((s) =>
           idSet.has(s.id)
-            ? { ...s, stringSetFilter: nextSet, voicingIndex: 0 }
+            ? { ...s, stringSetFilter: nextSet, voicingIndex: 0, customFrets: undefined }
             : s,
         ),
       )
@@ -1424,7 +1455,7 @@ export default function App() {
       setProgression((prev) =>
         prev.map((s) =>
           idSet.has(s.id)
-            ? { ...s, positionLock: nextLock, voicingIndex: 0 }
+            ? { ...s, positionLock: nextLock, voicingIndex: 0, customFrets: undefined }
             : s,
         ),
       )
@@ -1450,11 +1481,59 @@ export default function App() {
       const idSet = new Set(selectedSlotIds)
       setProgression((prev) =>
         prev.map((s) =>
-          idSet.has(s.id) ? { ...s, voicingIndex: idx } : s,
+          idSet.has(s.id) ? { ...s, voicingIndex: idx, customFrets: undefined } : s,
         ),
       )
     }
     void audioEngine.strumChord(getSoundingMidiNotes(activeSoundingChord, idx))
+  }
+
+  const handleDragEditVoicing = (
+    newFrets: (number | null)[],
+    detectedSymbol: string,
+    detectedRoman?: string,
+  ) => {
+    if (!primarySelectedSlotId) return
+    stopPlayback()
+    setProgression((prev) =>
+      prev.map((s) =>
+        s.id === primarySelectedSlotId
+          ? {
+              ...s,
+              symbol: detectedSymbol,
+              roman: detectedRoman,
+              customFrets: newFrets,
+            }
+          : s,
+      ),
+    )
+    setCustomChordOverride(detectedSymbol)
+    const midis = getCustomFretsSoundingMidi(newFrets, tuningId, capo)
+    if (midis.length > 0) {
+      void audioEngine.strumChord(midis)
+    }
+  }
+
+  const handleRenameCustomVoicing = (symbol: string, roman?: string) => {
+    if (!primarySelectedSlotId) return
+    setProgression((prev) =>
+      prev.map((s) =>
+        s.id === primarySelectedSlotId ? { ...s, symbol, roman } : s,
+      ),
+    )
+    setCustomChordOverride(symbol)
+  }
+
+  const handleResetCustomVoicing = () => {
+    if (!primarySelectedSlotId) return
+    setProgression((prev) =>
+      prev.map((s) =>
+        s.id === primarySelectedSlotId ? { ...s, customFrets: undefined } : s,
+      ),
+    )
+    void audioEngine.strumChord(
+      getSoundingMidiNotes(activeSoundingChord, safeVoicingIndex),
+    )
   }
 
   const handleSwitchToSevenths = () => {
@@ -2720,12 +2799,24 @@ export default function App() {
                 onAddChord={handleAddToProgression}
                 onStrum={() =>
                   void audioEngine.strumChord(
-                    getSoundingMidiNotes(activeSoundingChord, safeVoicingIndex),
+                    primarySelectedSlot?.customFrets
+                      ? getCustomFretsSoundingMidi(
+                          primarySelectedSlot.customFrets,
+                          tuningId,
+                          capo,
+                        )
+                      : getSoundingMidiNotes(activeSoundingChord, safeVoicingIndex),
                   )
                 }
                 onArpeggio={() =>
                   void audioEngine.strumChord(
-                    getSoundingMidiNotes(activeSoundingChord, safeVoicingIndex),
+                    primarySelectedSlot?.customFrets
+                      ? getCustomFretsSoundingMidi(
+                          primarySelectedSlot.customFrets,
+                          tuningId,
+                          capo,
+                        )
+                      : getSoundingMidiNotes(activeSoundingChord, safeVoicingIndex),
                     { arpeggio: true },
                   )
                 }
@@ -2735,6 +2826,12 @@ export default function App() {
                 }
                 onPlayNote={(soundingMidi) => void audioEngine.playNote(soundingMidi)}
                 onStartInteractiveNote={(soundingMidi) => audioEngine.startInteractiveNote(soundingMidi)}
+                canDragEditVoicing={Boolean(primarySelectedSlotId)}
+                selectedSlotId={primarySelectedSlotId}
+                customVoicing={activeCustomVoicing}
+                onDragEditVoicing={handleDragEditVoicing}
+                onRenameCustomVoicing={handleRenameCustomVoicing}
+                onResetCustomVoicing={handleResetCustomVoicing}
               />
             )}
           </div>

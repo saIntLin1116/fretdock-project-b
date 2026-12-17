@@ -42,9 +42,16 @@ import {
   type ScaleId,
 } from '../lib/scales'
 import {
-  POSITION_BOUNDS,
+  buildCustomVoicing,
+  formatCustomChordFallbackLabel,
+  formatPositionLock,
+  getCustomFretsNoteNames,
+  getPositionLockRanges,
+  parsePositionLock,
+  togglePositionLockPreset,
   type GuitarVoicing,
   type PositionLockPreset,
+  type SinglePositionLockPreset,
   type StringSetFilter,
   type VoicingFilter,
 } from '../lib/voicings'
@@ -98,6 +105,16 @@ interface FretboardProps {
   onArpeggioMidiNotes: (midiNotes: number[]) => void
   onPlayNote: (soundingMidi: number) => void
   onStartInteractiveNote: (soundingMidi: number) => InteractiveNoteHandle | null
+  canDragEditVoicing?: boolean
+  selectedSlotId?: string | null
+  customVoicing?: GuitarVoicing | null
+  onDragEditVoicing?: (
+    newFrets: (number | null)[],
+    detectedSymbol: string,
+    detectedRoman?: string,
+  ) => void
+  onRenameCustomVoicing?: (symbol: string, roman?: string) => void
+  onResetCustomVoicing?: () => void
 }
 
 const INLAY_FRETS = new Set([3, 5, 7, 9, 15, 17, 19, 21, 24])
@@ -148,6 +165,12 @@ export function Fretboard({
   onArpeggioMidiNotes,
   onPlayNote,
   onStartInteractiveNote,
+  canDragEditVoicing = false,
+  selectedSlotId = null,
+  customVoicing = null,
+  onDragEditVoicing,
+  onRenameCustomVoicing,
+  onResetCustomVoicing,
 }: FretboardProps) {
   const t = TRANSLATIONS[lang]
   const [pulsingKey, setPulsingKey] = useState<string | null>(null)
@@ -214,9 +237,95 @@ export function Fretboard({
   ])
 
   const tuning = GUITAR_TUNINGS[tuningId]
-  const activeVoicing = voicings[voicingIndex] ?? null
+  const baseVoicing = customVoicing ?? voicings[voicingIndex] ?? null
   const isReverseMode = viewMode === 'reverse'
   const isScaleMode = viewMode === 'scale'
+
+  // Drag-to-edit voicing note state (when a progression slot is selected)
+  const [dragEdit, setDragEdit] = useState<{
+    pointerId: number
+    originStringIdx: number
+    originFret: number
+    targetStringIdx: number
+    targetFret: number
+    baseFrets: (number | null)[]
+    moved: boolean
+  } | null>(null)
+  const dragNoteHandleRef = useRef<InteractiveNoteHandle | null>(null)
+  const lastVoicingDotTapRef = useRef<{
+    stringIdx: number
+    fret: number
+    at: number
+  } | null>(null)
+  const lastMutedGhostTapRef = useRef<{
+    stringIdx: number
+    fret: number
+    at: number
+  } | null>(null)
+  const [mutedGhostFrets, setMutedGhostFrets] = useState<(number | null)[]>([
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+  ])
+
+  useEffect(() => {
+    setMutedGhostFrets([null, null, null, null, null, null])
+    lastVoicingDotTapRef.current = null
+    lastMutedGhostTapRef.current = null
+  }, [selectedSlotId])
+
+  useEffect(() => {
+    if (!customVoicing) {
+      setMutedGhostFrets([null, null, null, null, null, null])
+    }
+  }, [customVoicing])
+
+  const computeDraggedFrets = (
+    baseFrets: (number | null)[],
+    originStringIdx: number,
+    targetStringIdx: number,
+    targetFret: number,
+  ): (number | null)[] => {
+    const next = [...baseFrets]
+    if (targetStringIdx !== originStringIdx) {
+      next[originStringIdx] = null
+    }
+    next[targetStringIdx] = targetFret
+    return next
+  }
+
+  const previewDragFrets = useMemo(() => {
+    if (!dragEdit) return null
+    return computeDraggedFrets(
+      dragEdit.baseFrets,
+      dragEdit.originStringIdx,
+      dragEdit.targetStringIdx,
+      dragEdit.targetFret,
+    )
+  }, [dragEdit])
+
+  const activeVoicing = useMemo(() => {
+    if (previewDragFrets) return buildCustomVoicing(previewDragFrets, tuningId)
+    return baseVoicing
+  }, [previewDragFrets, baseVoicing, tuningId])
+
+  const customOrDragFrets = previewDragFrets ?? customVoicing?.frets ?? null
+  const dragDetectedChords = useMemo(
+    () =>
+      customOrDragFrets
+        ? detectChordsFromFrets(
+            customOrDragFrets,
+            tuning.midi,
+            capo,
+            diatonicChords,
+            preferFlats,
+          )
+        : [],
+    [customOrDragFrets, tuning.midi, capo, diatonicChords, preferFlats],
+  )
 
   const scaleMap = useMemo(
     () => buildScaleMapData(scaleRoot, scaleId, capo, preferFlats),
@@ -265,13 +374,15 @@ export function Fretboard({
       ? cagedBoxes.find((b) => b.box === activeCagedBox) ?? null
       : null
 
-  const isLocked =
-    !isReverseMode && (selectedCagedBox !== null || positionLock !== 'free')
-  const [rangeMin, rangeMax]: [number, number] = selectedCagedBox
-    ? [selectedCagedBox.minFret, selectedCagedBox.maxFret]
-    : !isReverseMode && positionLock !== 'free'
-      ? POSITION_BOUNDS[positionLock]
-      : [0, totalFrets]
+  const selectedPositionPresets = parsePositionLock(positionLock)
+  const lockedRanges: [number, number][] = selectedCagedBox
+    ? [[selectedCagedBox.minFret, selectedCagedBox.maxFret]]
+    : !isReverseMode
+      ? getPositionLockRanges(positionLock)
+      : []
+  const isLocked = lockedRanges.length > 0
+  const isFretInLockedRanges = (fret: number) =>
+    lockedRanges.some(([min, max]) => fret >= min && fret <= max)
 
   const rootChroma = shapeChordChromas[0] ?? -1
 
@@ -347,6 +458,84 @@ export function Fretboard({
     if (!cell) return
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
+
+    // Double-tapping a dimmed muted ghost dot restores that string back into the chord
+    if (
+      canDragEditVoicing &&
+      !isScaleMode &&
+      effectiveViewMode === 'voicing' &&
+      baseVoicing &&
+      baseVoicing.frets[cell.stringIdx] === null &&
+      mutedGhostFrets[cell.stringIdx] === cell.fret &&
+      onDragEditVoicing
+    ) {
+      const now = performance.now()
+      const prevTap = lastMutedGhostTapRef.current
+      if (
+        prevTap &&
+        prevTap.stringIdx === cell.stringIdx &&
+        prevTap.fret === cell.fret &&
+        now - prevTap.at <= 340
+      ) {
+        lastMutedGhostTapRef.current = null
+        const restoredFrets = [...baseVoicing.frets]
+        restoredFrets[cell.stringIdx] = cell.fret
+        setMutedGhostFrets((prev) => {
+          const next = [...prev]
+          next[cell.stringIdx] = null
+          return next
+        })
+        const detected = detectChordsFromFrets(
+          restoredFrets,
+          tuning.midi,
+          capo,
+          diatonicChords,
+          preferFlats,
+        )
+        const top = detected[0]
+        const nextSymbol =
+          top?.symbol ??
+          formatCustomChordFallbackLabel(
+            restoredFrets,
+            tuningId,
+            capo,
+            preferFlats,
+          )
+        onDragEditVoicing(restoredFrets, nextSymbol, top?.romanInKey ?? undefined)
+        return
+      }
+      lastMutedGhostTapRef.current = {
+        stringIdx: cell.stringIdx,
+        fret: cell.fret,
+        at: now,
+      }
+      // Still allow single-tap preview sound on the first tap
+    }
+
+    // When a progression slot is selected in Voicing mode, dragging an existing dot edits the chord
+    if (
+      canDragEditVoicing &&
+      !isScaleMode &&
+      effectiveViewMode === 'voicing' &&
+      baseVoicing &&
+      baseVoicing.frets[cell.stringIdx] === cell.fret
+    ) {
+      dragNoteHandleRef.current?.stop(false)
+      dragNoteHandleRef.current = onStartInteractiveNote(
+        tuning.midi[cell.stringIdx] + cell.fret + capo,
+      )
+      setDragEdit({
+        pointerId: event.pointerId,
+        originStringIdx: cell.stringIdx,
+        originFret: cell.fret,
+        targetStringIdx: cell.stringIdx,
+        targetFret: cell.fret,
+        baseFrets: [...baseVoicing.frets],
+        moved: false,
+      })
+      return
+    }
+
     const handle = onStartInteractiveNote(tuning.midi[cell.stringIdx] + cell.fret + capo)
     activePointersRef.current.set(event.pointerId, {
       ...cell,
@@ -359,6 +548,38 @@ export function Fretboard({
 
   const handlePointerMove = (event: PointerEvent<SVGSVGElement>) => {
     if (isReverseMode) return
+
+    if (dragEdit && dragEdit.pointerId === event.pointerId) {
+      const cell = getFretboardCell(event)
+      if (
+        !cell ||
+        (cell.stringIdx === dragEdit.targetStringIdx &&
+          cell.fret === dragEdit.targetFret)
+      ) {
+        return
+      }
+      const nextMidi = tuning.midi[cell.stringIdx] + cell.fret + capo
+      if (cell.stringIdx === dragEdit.targetStringIdx) {
+        dragNoteHandleRef.current?.slideTo(nextMidi, 0.06)
+      } else {
+        dragNoteHandleRef.current?.stop(false)
+        dragNoteHandleRef.current = onStartInteractiveNote(nextMidi)
+      }
+      setDragEdit((prev) =>
+        prev
+          ? {
+              ...prev,
+              targetStringIdx: cell.stringIdx,
+              targetFret: cell.fret,
+              moved:
+                cell.stringIdx !== prev.originStringIdx ||
+                cell.fret !== prev.originFret,
+            }
+          : null,
+      )
+      return
+    }
+
     const active = activePointersRef.current.get(event.pointerId)
     if (!active) return
     const cell = getFretboardCell(event)
@@ -376,6 +597,89 @@ export function Fretboard({
   }
 
   const handlePointerUp = (event: PointerEvent<SVGSVGElement>) => {
+    if (dragEdit && dragEdit.pointerId === event.pointerId) {
+      dragNoteHandleRef.current?.stop(!dragEdit.moved)
+      dragNoteHandleRef.current = null
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      }
+      if (dragEdit.moved && onDragEditVoicing) {
+        lastVoicingDotTapRef.current = null
+        const finalFrets = computeDraggedFrets(
+          dragEdit.baseFrets,
+          dragEdit.originStringIdx,
+          dragEdit.targetStringIdx,
+          dragEdit.targetFret,
+        )
+        setMutedGhostFrets((prev) => {
+          if (prev[dragEdit.targetStringIdx] === null) return prev
+          const next = [...prev]
+          next[dragEdit.targetStringIdx] = null
+          return next
+        })
+        const detected = detectChordsFromFrets(
+          finalFrets,
+          tuning.midi,
+          capo,
+          diatonicChords,
+          preferFlats,
+        )
+        const top = detected[0]
+        const nextSymbol =
+          top?.symbol ??
+          formatCustomChordFallbackLabel(finalFrets, tuningId, capo, preferFlats)
+        onDragEditVoicing(finalFrets, nextSymbol, top?.romanInKey ?? undefined)
+      } else if (!dragEdit.moved && onDragEditVoicing) {
+        const now = performance.now()
+        const prevTap = lastVoicingDotTapRef.current
+        if (
+          prevTap &&
+          prevTap.stringIdx === dragEdit.originStringIdx &&
+          prevTap.fret === dragEdit.originFret &&
+          now - prevTap.at <= 340
+        ) {
+          lastVoicingDotTapRef.current = null
+          const activeStringCount = dragEdit.baseFrets.filter(
+            (f) => f !== null,
+          ).length
+          if (activeStringCount > 1) {
+            const mutedFrets = [...dragEdit.baseFrets]
+            mutedFrets[dragEdit.originStringIdx] = null
+            setMutedGhostFrets((prev) => {
+              const next = [...prev]
+              next[dragEdit.originStringIdx] = dragEdit.originFret
+              return next
+            })
+            const detected = detectChordsFromFrets(
+              mutedFrets,
+              tuning.midi,
+              capo,
+              diatonicChords,
+              preferFlats,
+            )
+            const top = detected[0]
+            const nextSymbol =
+              top?.symbol ??
+              formatCustomChordFallbackLabel(
+                mutedFrets,
+                tuningId,
+                capo,
+                preferFlats,
+              )
+            onDragEditVoicing(mutedFrets, nextSymbol, top?.romanInKey ?? undefined)
+          }
+        } else {
+          lastVoicingDotTapRef.current = {
+            stringIdx: dragEdit.originStringIdx,
+            fret: dragEdit.originFret,
+            at: now,
+          }
+        }
+      }
+      setDragEdit(null)
+      return
+    }
+
     const active = activePointersRef.current.get(event.pointerId)
     if (!active) return
     const quickTap = !active.slid && performance.now() - active.downAt < 180
@@ -388,6 +692,8 @@ export function Fretboard({
   }
 
   useEffect(() => () => {
+    dragNoteHandleRef.current?.stop(false)
+    dragNoteHandleRef.current = null
     activePointersRef.current.forEach(({ handle }) => handle?.stop(false))
     activePointersRef.current.clear()
   }, [])
@@ -414,7 +720,7 @@ export function Fretboard({
 
   const preferredSpellingNotes = [...shapeChordNotes, ...shapeScaleNotes]
 
-  const positionPresets: { id: PositionLockPreset; label: string }[] = [
+  const positionPresets: { id: 'free' | SinglePositionLockPreset; label: string }[] = [
     { id: 'free', label: t.positionFree },
     { id: 'pos_0_4', label: t.pos_0_4 },
     { id: 'pos_3_7', label: t.pos_3_7 },
@@ -429,8 +735,25 @@ export function Fretboard({
       : []),
   ]
 
-  const lockStartX = rangeMin <= 1 ? leftPad : getFretX(rangeMin - 1)
-  const lockEndX = getFretX(rangeMax)
+  const lockRegions = lockedRanges.map(([min, max]) => {
+    const startX = min <= 1 ? leftPad : getFretX(min - 1)
+    const endX = getFretX(Math.min(max, totalFrets))
+    return { min, max, startX, endX }
+  })
+  const dimRegions: { x: number; width: number }[] = []
+  if (lockRegions.length > 0) {
+    let cursor = leftPad
+    for (const region of lockRegions) {
+      if (region.startX > cursor) {
+        dimRegions.push({ x: cursor, width: region.startX - cursor })
+      }
+      cursor = Math.max(cursor, region.endX)
+    }
+    const boardEndX = leftPad + boardWidth
+    if (cursor < boardEndX) {
+      dimRegions.push({ x: cursor, width: boardEndX - cursor })
+    }
+  }
 
   const hasAnyOutsideNote = shapeChordChromas.some(isOutsideTensionChroma)
 
@@ -441,8 +764,15 @@ export function Fretboard({
           key={count}
           type="button"
           onClick={() => {
-            if (count === 15 && (positionLock === 'pos_12_16' || positionLock === 'pos_17_21')) {
-              onChangePositionLock('free')
+            if (
+              count === 15 &&
+              (selectedPositionPresets.includes('pos_12_16') ||
+                selectedPositionPresets.includes('pos_17_21'))
+            ) {
+              const filtered = selectedPositionPresets.filter(
+                (p) => p !== 'pos_12_16' && p !== 'pos_17_21',
+              )
+              onChangePositionLock(formatPositionLock(filtered))
             }
             setFretCount(count)
           }}
@@ -812,12 +1142,12 @@ export function Fretboard({
                     return (
                       <span
                         key={`${note}-${idx}`}
-                        className={`inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 font-mono text-xs font-semibold ${
+                        className={`inline-flex items-center gap-1 rounded-md bg-white/[0.03] px-2 py-0.5 font-mono text-xs font-semibold ${
                           isOutside
-                            ? 'border border-dashed border-rose-400/75 text-rose-300'
+                            ? 'border border-dashed border-white/20 text-rose-300'
                             : idx === 0
-                              ? 'border border-amber-400/55 text-amber-300'
-                              : 'border border-sky-400/45 text-sky-300'
+                              ? 'border border-white/[0.08] text-amber-300'
+                              : 'border border-white/[0.08] text-sky-300'
                         }`}
                       >
                         {note}
@@ -890,15 +1220,13 @@ export function Fretboard({
               type="button"
               onClick={onToggleFavorite}
               title={isFavorited ? t.favRemove : t.favAdd}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
-                isFavorited
-                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
-                  : 'border-white/[0.1] bg-white/[0.04] text-zinc-300 hover:border-amber-400/40 hover:text-amber-200'
+              className={`inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2 py-1.5 text-xs font-medium transition hover:border-white/20 hover:bg-white/[0.08] ${
+                isFavorited ? 'text-amber-300' : 'text-amber-300/90 hover:text-amber-200'
               }`}
             >
               <Star
                 className={`h-3.5 w-3.5 ${
-                  isFavorited ? 'fill-amber-400 text-amber-400' : 'text-zinc-400'
+                  isFavorited ? 'fill-amber-400 text-amber-400' : 'text-amber-300'
                 }`}
               />
               <span className="hidden md:inline">
@@ -909,7 +1237,7 @@ export function Fretboard({
             <button
               type="button"
               onClick={() => onAddChord(soundingChordSymbol)}
-              className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-amber-400/50 hover:bg-amber-500/15 hover:text-amber-200"
+              className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-emerald-300 transition hover:border-white/20 hover:bg-white/[0.08] hover:text-emerald-200"
             >
               <Plus className="h-3.5 w-3.5" />
               {t.addToProg}
@@ -1332,12 +1660,26 @@ export function Fretboard({
             </span>
             <div className="inline-flex flex-wrap rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5">
               {positionPresets.map((p) => {
-                const active = positionLock === p.id
+                const active =
+                  p.id === 'free'
+                    ? selectedPositionPresets.length === 0
+                    : selectedPositionPresets.includes(p.id)
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => onChangePositionLock(p.id)}
+                    title={
+                      p.id === 'free'
+                        ? undefined
+                        : lang === 'zh'
+                          ? '按住 Shift 點擊可多選把位（顯示聯集中的所有指型）'
+                          : 'Shift+Click to multi-select fret ranges (union of voicings)'
+                    }
+                    onClick={(e) =>
+                      onChangePositionLock(
+                        togglePositionLockPreset(positionLock, p.id, e.shiftKey),
+                      )
+                    }
                     className={`rounded-md px-2.5 py-1 font-medium transition ${
                       active
                         ? p.id === 'free'
@@ -1460,6 +1802,88 @@ export function Fretboard({
       </div>
       </div>
 
+      {/* Drag-to-edit live preview / Custom Voicing candidate bar */}
+      {!isReverseMode && !isScaleMode && effectiveViewMode === 'voicing' && dragEdit?.moved && previewDragFrets && (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-400/45 bg-cyan-950/40 px-3 py-1.5 text-xs text-cyan-100">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-cyan-300">
+              {lang === 'zh' ? '拖曳改音預覽 →' : 'Drag preview →'}
+            </span>
+            <span className="font-mono font-bold text-white">
+              {dragDetectedChords[0]?.symbol ??
+                formatCustomChordFallbackLabel(previewDragFrets, tuningId, capo, preferFlats)}
+            </span>
+            {dragDetectedChords[0]?.romanInKey && (
+              <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200">
+                {dragDetectedChords[0].romanInKey}
+              </span>
+            )}
+            <span className="font-mono text-[11px] text-cyan-200/80">
+              ({getCustomFretsNoteNames(previewDragFrets, tuningId, capo, preferFlats).join(' · ')})
+            </span>
+          </div>
+          <span className="text-[11px] text-cyan-200/75">
+            {lang === 'zh' ? '放開即更新此草稿格' : 'Release to update slot'}
+          </span>
+        </div>
+      )}
+
+      {!isReverseMode &&
+        !isScaleMode &&
+        effectiveViewMode === 'voicing' &&
+        !dragEdit?.moved &&
+        customVoicing && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-400/30 bg-cyan-950/25 px-3 py-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-cyan-300">
+                {lang === 'zh' ? '自訂拖曳指型' : 'Custom Voicing'}
+              </span>
+              <span className="font-mono text-[11px] text-zinc-400">
+                ({getCustomFretsNoteNames(customVoicing.frets, tuningId, capo, preferFlats).join(' · ')})
+              </span>
+              {dragDetectedChords.length > 0 && onRenameCustomVoicing ? (
+                <>
+                  <span className="text-zinc-500">·</span>
+                  <span className="text-[11px] text-zinc-400">
+                    {lang === 'zh' ? '辨識候選：' : 'Matches:'}
+                  </span>
+                  {dragDetectedChords.slice(0, 4).map((det) => (
+                    <button
+                      key={det.symbol}
+                      type="button"
+                      onClick={() =>
+                        onRenameCustomVoicing(det.symbol, det.romanInKey ?? undefined)
+                      }
+                      className={`rounded-md border px-1.5 py-0.5 font-mono text-[11px] transition ${
+                        soundingChordSymbol === det.symbol
+                          ? 'border-cyan-400/60 bg-cyan-500/20 font-semibold text-cyan-100'
+                          : 'border-white/[0.1] bg-white/[0.04] text-zinc-300 hover:border-cyan-400/40 hover:text-cyan-200'
+                      }`}
+                    >
+                      {det.symbol}
+                    </button>
+                  ))}
+                </>
+              ) : (
+                <span className="text-[11px] text-amber-200/90">
+                  {lang === 'zh'
+                    ? '（特殊聲部已保留實際音高，試聽與 AI 教練皆可讀取）'
+                    : '(Custom voicing preserved for playback & AI Coach)'}
+                </span>
+              )}
+            </div>
+            {onResetCustomVoicing && (
+              <button
+                type="button"
+                onClick={onResetCustomVoicing}
+                className="rounded-md border border-white/[0.12] bg-white/[0.05] px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-200"
+              >
+                {lang === 'zh' ? '還原預設指型' : 'Reset Voicing'}
+              </button>
+            )}
+          </div>
+        )}
+
       {/* Contextual Notices */}
       {isDrop2TriadEmpty && (
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-fuchsia-500/30 bg-fuchsia-500/10 px-3 py-1.5 text-xs text-fuchsia-200">
@@ -1581,7 +2005,13 @@ export function Fretboard({
       >
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className={`w-full max-h-[210px] min-w-[580px] select-none ${isReverseMode ? '' : 'touch-none'}`}
+          className={`w-full max-h-[210px] min-w-[580px] select-none ${
+            isReverseMode
+              ? ''
+              : dragEdit
+                ? 'touch-none cursor-grabbing'
+                : 'touch-none'
+          }`}
           style={{ touchAction: isReverseMode ? 'auto' : 'none' }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -1612,35 +2042,30 @@ export function Fretboard({
           {/* Dimmed out-of-range regions & highlight bracket when Position Lock is active */}
           {isLocked && (
             <g>
-              {rangeMin > 1 && (
+              {dimRegions.map((dim, idx) => (
                 <rect
-                  x={leftPad}
+                  key={`dim-${idx}`}
+                  x={dim.x}
                   y={topPad - 12}
-                  width={lockStartX - leftPad}
+                  width={dim.width}
                   height={height - topPad - bottomPad + 24}
                   fill="rgba(7, 9, 14, 0.56)"
                 />
-              )}
-              {rangeMax < totalFrets && (
+              ))}
+              {lockRegions.map((region, idx) => (
                 <rect
-                  x={lockEndX}
+                  key={`lock-${idx}`}
+                  x={region.startX}
                   y={topPad - 12}
-                  width={leftPad + boardWidth - lockEndX}
+                  width={Math.max(0, region.endX - region.startX)}
                   height={height - topPad - bottomPad + 24}
-                  fill="rgba(7, 9, 14, 0.56)"
+                  fill="rgba(245, 158, 11, 0.04)"
+                  stroke="rgba(245, 158, 11, 0.45)"
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                  rx={4}
                 />
-              )}
-              <rect
-                x={lockStartX}
-                y={topPad - 12}
-                width={lockEndX - lockStartX}
-                height={height - topPad - bottomPad + 24}
-                fill="rgba(245, 158, 11, 0.04)"
-                stroke="rgba(245, 158, 11, 0.45)"
-                strokeWidth={1.5}
-                strokeDasharray="4 3"
-                rx={4}
-              />
+              ))}
             </g>
           )}
 
@@ -1669,7 +2094,7 @@ export function Fretboard({
             const x = getFretX(fret)
             const centerX = getDotX(fret)
             const midY = topPad + stringSpacing * 2.5
-            const isFretInLock = isLocked && fret >= rangeMin && fret <= rangeMax
+            const isFretInLock = isLocked && isFretInLockedRanges(fret)
             return (
               <g key={`fret-${fret}`}>
                 <line
@@ -1734,7 +2159,7 @@ export function Fretboard({
             y={height - 6}
             textAnchor="middle"
             className={`font-mono text-[10px] ${
-              isLocked && rangeMin === 0
+              isLocked && isFretInLockedRanges(0)
                 ? 'fill-amber-300 font-semibold'
                 : 'fill-zinc-500'
             }`}
@@ -1849,7 +2274,15 @@ export function Fretboard({
                 activeVoicing !== null &&
                 activeVoicing.frets[stringIdx] === fret
 
-              const inRange = fret >= rangeMin && fret <= rangeMax
+              const isMutedGhostHit =
+                !isReverseMode &&
+                !isScaleMode &&
+                effectiveViewMode === 'voicing' &&
+                canDragEditVoicing &&
+                !isVoicingHit &&
+                mutedGhostFrets[stringIdx] === fret
+
+              const inRange = !isLocked || isFretInLockedRanges(fret)
               const isChordTone = shapeChordChromas.includes(chroma)
               const isAllTonesHit =
                 !isReverseMode &&
@@ -1993,8 +2426,68 @@ export function Fretboard({
                     </g>
                   )}
 
+                  {isMutedGhostHit && (
+                    <g opacity={0.34} className="cursor-pointer">
+                      <circle
+                        cx={cx}
+                        cy={y}
+                        r={11}
+                        fill="#181b24"
+                        stroke="rgba(255,255,255,0.4)"
+                        strokeWidth={1.4}
+                        strokeDasharray="3 2"
+                      />
+                      <text
+                        x={cx}
+                        y={y + 3.5}
+                        textAnchor="middle"
+                        className="fill-zinc-400 font-mono text-[10px] font-bold"
+                      >
+                        {displayLabel}
+                      </text>
+                    </g>
+                  )}
+
+                  {dragEdit?.moved &&
+                    dragEdit.originStringIdx === stringIdx &&
+                    dragEdit.originFret === fret && (
+                      <circle
+                        cx={cx}
+                        cy={y}
+                        r={10}
+                        fill="rgba(34, 211, 238, 0.08)"
+                        stroke="rgba(34, 211, 238, 0.55)"
+                        strokeWidth={1.5}
+                        strokeDasharray="3 2"
+                        className="pointer-events-none"
+                      />
+                    )}
+
                   {isHighlighted && (
-                    <g opacity={dotOpacity}>
+                    <g
+                      className={
+                        canDragEditVoicing &&
+                        effectiveViewMode === 'voicing' &&
+                        isVoicingHit
+                          ? dragEdit
+                            ? 'cursor-grabbing'
+                            : 'cursor-grab'
+                          : undefined
+                      }
+                      opacity={dotOpacity}
+                    >
+                      {dragEdit &&
+                        dragEdit.targetStringIdx === stringIdx &&
+                        dragEdit.targetFret === fret && (
+                          <circle
+                            cx={cx}
+                            cy={y}
+                            r={15}
+                            fill="none"
+                            stroke="#22d3ee"
+                            strokeWidth={2.2}
+                          />
+                        )}
                       {isScaleChordSafe && (
                         <circle
                           cx={cx}

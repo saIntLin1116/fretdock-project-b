@@ -7,7 +7,11 @@ import {
   type RootKey,
   type TuningId,
 } from './musicTheory'
-import { getGuitarVoicings } from './voicings'
+import {
+  buildCustomVoicing,
+  getGuitarVoicings,
+  isValidPositionLock,
+} from './voicings'
 import { RHYTHM_PATTERNS, type RhythmId, type TimeSignature } from './rhythms'
 import type { BassStyle, DrumStyle } from './backingTrack'
 
@@ -100,14 +104,7 @@ function decodeSlots(value: unknown): ProgressionSlot[] | null {
       ...(typeof item.voicingIndex === 'number' && item.voicingIndex >= 0
         ? { voicingIndex: Math.floor(item.voicingIndex) }
         : {}),
-      ...(item.positionLock === 'free' ||
-      item.positionLock === 'pos_0_4' ||
-      item.positionLock === 'pos_3_7' ||
-      item.positionLock === 'pos_5_9' ||
-      item.positionLock === 'pos_7_12' ||
-      item.positionLock === 'pos_9_14'
-      || item.positionLock === 'pos_12_16'
-      || item.positionLock === 'pos_17_21'
+      ...(isValidPositionLock(item.positionLock)
         ? { positionLock: item.positionLock }
         : {}),
       ...(item.stringSetFilter === 'all' ||
@@ -224,13 +221,15 @@ function chordDiagram(
   options: PrintableChordSheetOptions,
 ): string {
   const shape = transposeChordSymbol(slot.symbol, -options.capo, options.preferFlats)
-  const voicing = getGuitarVoicings(
-    shape,
-    slot.voicingFilter ?? 'all',
-    slot.positionLock ?? 'free',
-    options.tuningId,
-    slot.stringSetFilter ?? 'all',
-  ).voicings[slot.voicingIndex ?? 0]
+  const voicing = slot.customFrets
+    ? buildCustomVoicing(slot.customFrets, options.tuningId)
+    : getGuitarVoicings(
+        shape,
+        slot.voicingFilter ?? 'all',
+        slot.positionLock ?? 'free',
+        options.tuningId,
+        slot.stringSetFilter ?? 'all',
+      ).voicings[slot.voicingIndex ?? 0]
   if (!voicing) {
     return `<div class="diagram-empty">${options.lang === 'zh' ? '無可用指型' : 'No voicing'}</div>`
   }
