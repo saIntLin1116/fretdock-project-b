@@ -14,6 +14,7 @@ import {
   Radio,
   Repeat,
   RotateCcw,
+  Save,
   Square,
   Timer,
   Trash2,
@@ -25,8 +26,11 @@ import { audioEngine } from '../lib/audio'
 import { detectBpmFromTabAudio } from '../lib/bpmDetector'
 import {
   GUITAR_TUNINGS,
+  detectKeyFromChords,
   getChordInfo,
   transposeChordSymbol,
+  type Mode,
+  type RootKey,
   type TuningId,
 } from '../lib/musicTheory'
 import { getGuitarVoicings } from '../lib/voicings'
@@ -61,6 +65,11 @@ interface YouTubePracticeProps {
   studioPlayingIndex?: number | null
   studioPlayingSymbol?: string | null
   onImportToStudio: (chords: ImportedStudioChord[], bpm: number, autoPlay?: boolean) => void
+  onSaveChordDraft?: (
+    name: string,
+    chords: ImportedStudioChord[],
+    bpm: number,
+  ) => { rootKey: RootKey; mode: Mode } | null
   onToggleStudioPlay?: () => void
   onAuditionChord: (symbol: string) => void
 }
@@ -267,17 +276,65 @@ interface ParsedChordEvent {
 function normalizeChordCase(raw: string): string {
   const s = raw.trim()
   if (!s) return s
-  // Capitalize root letter (a-g -> A-G) and optional slash bass note (/a-g -> /A-G)
-  // while preserving quality suffixes (m, maj7, dim, sus4, b5, #9, etc.)
-  const slashIdx = s.indexOf('/')
-  const capitalizeRoot = (part: string) =>
-    part.length > 0 && /^[a-g]/.test(part)
-      ? part[0].toUpperCase() + part.slice(1)
-      : part
-  if (slashIdx > 0) {
-    return `${capitalizeRoot(s.slice(0, slashIdx))}/${capitalizeRoot(s.slice(slashIdx + 1))}`
+
+  const normalizeSuffix = (rest: string): string =>
+    rest
+      .replace(/maj/gi, 'maj')
+      .replace(/min/gi, 'min')
+      .replace(/sus/gi, 'sus')
+      .replace(/add/gi, 'add')
+      .replace(/dim/gi, 'dim')
+      .replace(/aug/gi, 'aug')
+      .replace(/no(?=[35])/gi, 'no')
+      .replace(/B(?=(?:5|9|11|13)\b)/g, 'b')
+      .replace(/^M(?=(?:7|9|11|13)?b5\b)/, 'm')
+
+  const normalizeMain = (part: string): string => {
+    const m = part.match(/^([a-gA-G])([#bB]?)(.*)$/)
+    if (!m) return part
+    const root = m[1].toUpperCase()
+    let acc = m[2]
+    const rest = m[3]
+    // Convert accidental uppercase B to lowercase b (e.g. BB -> Bb, EB -> Eb)
+    if (acc === 'B') acc = 'b'
+    return `${root}${acc}${normalizeSuffix(rest)}`
   }
-  return capitalizeRoot(s)
+
+  const normalizeBass = (part: string): string => {
+    const m = part.match(/^([a-gA-G])([#bB]?)$/)
+    if (!m) return part
+    return `${m[1].toUpperCase()}${m[2] === 'B' ? 'b' : m[2]}`
+  }
+
+  const slashIdx = s.indexOf('/')
+  if (slashIdx > 0) {
+    return `${normalizeMain(s.slice(0, slashIdx))}/${normalizeBass(s.slice(slashIdx + 1))}`
+  }
+  return normalizeMain(s)
+}
+
+/**
+ * Normalize chord symbols inside free-form chord sheet text while preserving
+ * exact string length (so cursor position never jumps while typing).
+ */
+function formatChordsTextCase(text: string): string {
+  return text.replace(/[^\s|]+/g, (token) => {
+    if (token === '.' || token === '-' || /^\d+$/.test(token)) return token
+    const trailMatch = token.match(/^(.+?)([,→]*)$/)
+    if (!trailMatch) return token
+    const body = trailMatch[1]
+    const trail = trailMatch[2]
+
+    const colonMatch = body.match(/^(.+?)(:\d*(?:\.\d*)?)$/)
+    if (colonMatch) {
+      return `${normalizeChordCase(colonMatch[1])}${colonMatch[2]}${trail}`
+    }
+    const parenMatch = body.match(/^(.+?)(\(\d*(?:\.\d*)?\))$/)
+    if (parenMatch) {
+      return `${normalizeChordCase(parenMatch[1])}${parenMatch[2]}${trail}`
+    }
+    return `${normalizeChordCase(body)}${trail}`
+  })
 }
 
 /**
@@ -409,6 +466,7 @@ export function YouTubePractice({
   studioPlayingIndex = null,
   studioPlayingSymbol = null,
   onImportToStudio,
+  onSaveChordDraft,
   onToggleStudioPlay,
   onAuditionChord,
 }: YouTubePracticeProps) {
@@ -432,7 +490,11 @@ export function YouTubePractice({
     String(Math.max(15, Math.round(initialSession.songBpm * initialSession.speed))),
   )
   const tapTimesRef = useRef<number[]>([])
-  const [chordsText, setChordsText] = useState(initialSession.chordsText)
+  const [chordsText, setChordsText] = useState(() =>
+    formatChordsTextCase(initialSession.chordsText),
+  )
+  const [draftName, setDraftName] = useState('')
+  const [draftSavedNotice, setDraftSavedNotice] = useState<string | null>(null)
   const [loopName, setLoopName] = useState('')
   const [internalSavedLoops, setInternalSavedLoops] = useState<SavedVideoLoop[]>(loadLoops)
   const isControlledLoops = externalSavedLoops !== undefined
@@ -470,6 +532,33 @@ export function YouTubePractice({
     () => parseChordTimeline(chordsText, metroBeatsPerBar === 3 ? 3 : 4),
     [chordsText, metroBeatsPerBar],
   )
+
+  const detectedKey = useMemo(
+    () => detectKeyFromChords(parsedChords.map((c) => c.symbol)),
+    [parsedChords],
+  )
+
+  const formatDetectedKeyLabel = (
+    key: { rootKey: RootKey; mode: Mode } | null,
+  ): string => {
+    if (!key) return ''
+    if (isZh) {
+      const modeZh =
+        key.mode === 'major'
+          ? '大調'
+          : key.mode === 'minor'
+            ? '小調'
+            : '和聲小調'
+      return `${key.rootKey} ${modeZh}`
+    }
+    const modeEn =
+      key.mode === 'major'
+        ? 'Major'
+        : key.mode === 'minor'
+          ? 'Minor'
+          : 'Harmonic Minor'
+    return `${key.rootKey} ${modeEn}`
+  }
   const totalChordBeats = useMemo(
     () => parsedChords.reduce((sum, c) => sum + c.beats, 0),
     [parsedChords],
@@ -1605,15 +1694,34 @@ export function YouTubePractice({
 
         {/* Chord Sequence Input */}
         <div>
-          <label className="mb-1 block text-[11px] text-zinc-400">
-            {isZh
-              ? '輸入原曲和弦進行（用 | 分小節可一小節塞多和弦，或用 :拍數／. 延拍）：'
-              : 'Enter chords (use | for bars to fit 2+ chords/bar, or :beats / . hold):'}
-          </label>
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+            <label className="block text-[11px] text-zinc-400">
+              {isZh
+                ? '輸入原曲和弦進行（免網址也可自訂存草稿；用 | 分小節，或 :拍數／. 延拍）：'
+                : 'Enter chords (works without URL; use | for bars, :beats / . hold):'}
+            </label>
+            {detectedKey && (
+              <span className="rounded-md border border-cyan-400/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-cyan-200">
+                {isZh ? '自動偵測調性：' : 'Detected Key: '}
+                {formatDetectedKeyLabel(detectedKey)}
+              </span>
+            )}
+          </div>
           <textarea
             rows={2}
             value={chordsText}
-            onChange={(e) => setChordsText(e.target.value)}
+            onChange={(e) => {
+              const el = e.target
+              const start = el.selectionStart
+              const end = el.selectionEnd
+              const formatted = formatChordsTextCase(el.value)
+              setChordsText(formatted)
+              requestAnimationFrame(() => {
+                if (document.activeElement === el && start !== null && end !== null) {
+                  el.setSelectionRange(start, end)
+                }
+              })
+            }}
             placeholder="Cmaj7 | Am7 D7 | Em7 . . A7 | Dm7:2 G7:2"
             className="w-full rounded-xl border border-white/[0.1] bg-[#0b0d12] p-2.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
           />
@@ -1888,6 +1996,61 @@ export function YouTubePractice({
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
         </div>
+
+        {/* Save Chord Draft (works without YouTube URL; auto-detects key for Studio) */}
+        {onSaveChordDraft && (
+          <div className="mt-1 rounded-xl border border-cyan-400/20 bg-cyan-950/20 p-2.5">
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                placeholder={
+                  isZh
+                    ? '草稿名稱（選填，無影片網址也能直接儲存和弦草稿）'
+                    : 'Draft name (optional — save chords without YouTube URL)'
+                }
+                className="min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0b0d12] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-cyan-400/60 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={parsedChords.length === 0}
+                onClick={() => {
+                  if (parsedChords.length === 0) return
+                  const fallbackTitle =
+                    videoTitle.trim() ||
+                    `${isZh ? '和弦草稿' : 'Chord Draft'} (${parsedChords
+                      .slice(0, 4)
+                      .map((c) => c.symbol)
+                      .join(' ')})`
+                  const finalName = draftName.trim() || fallbackTitle
+                  const appliedKey = onSaveChordDraft(
+                    finalName,
+                    parsedChords.map((c) => ({ symbol: c.symbol, beats: c.beats })),
+                    songBpm,
+                  )
+                  setDraftName('')
+                  const keyText = formatDetectedKeyLabel(appliedKey)
+                  setDraftSavedNotice(
+                    isZh
+                      ? `已儲存草稿「${finalName}」${keyText ? `（回編曲工作室已自動偵測為 ${keyText}）` : ''}`
+                      : `Saved draft "${finalName}"${keyText ? ` (Auto-detected ${keyText} in Studio)` : ''}`,
+                  )
+                  window.setTimeout(() => setDraftSavedNotice(null), 4000)
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-cyan-400/50 bg-cyan-500/20 px-3 py-1.5 text-xs font-semibold text-cyan-100 transition hover:bg-cyan-500/30 disabled:opacity-35"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {isZh ? '儲存為草稿' : 'Save Draft'}
+              </button>
+            </div>
+            {draftSavedNotice && (
+              <p className="mt-1.5 text-[11px] font-medium text-emerald-300">
+                ✓ {draftSavedNotice}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Save Current A-B Loop */}
         <div className="mt-1 border-t border-white/[0.06] pt-3">

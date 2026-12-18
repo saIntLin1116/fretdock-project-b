@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { TRANSLATIONS, type Lang } from './i18n'
 import {
+  detectKeyFromChords,
   getCapoSuggestions,
   getChordInfo,
   getDiatonicChords,
@@ -2795,16 +2796,36 @@ export default function App() {
               onImportToStudio={(chords, importedBpm, autoPlay = false) => {
                 stopPlayback()
                 setBpm(importedBpm)
+                const detected = detectKeyFromChords(chords.map((c) => c.symbol))
+                const nextRootKey = detected?.rootKey ?? rootKey
+                const nextMode = detected?.mode ?? mode
+                if (detected) {
+                  setRootKey(nextRootKey)
+                  setMode(nextMode)
+                  setCustomChordOverride(null)
+                }
+                const keyDiatonic = getDiatonicChords(nextRootKey, nextMode, complexity)
                 const nextSlots: ProgressionSlot[] = chords
                   .slice(0, MAX_SLOTS)
-                  .map((item, i) => ({
-                    id: `yt-${Date.now()}-${i}`,
-                    symbol: item.symbol,
-                    beats: Math.max(1, Math.min(12, Math.round(item.beats))),
-                    voicingFilter: 'all',
-                    voicingIndex: 0,
-                    positionLock: 'free',
-                  }))
+                  .map((item, i) => {
+                    const itemRoot = getChordInfo(item.symbol).root
+                    const matched = keyDiatonic.find(
+                      (dc) =>
+                        dc.symbol === item.symbol ||
+                        (dc.root === itemRoot &&
+                          getChordInfo(dc.symbol).quality ===
+                            getChordInfo(item.symbol).quality),
+                    )
+                    return {
+                      id: `yt-${Date.now()}-${i}`,
+                      symbol: item.symbol,
+                      roman: matched?.roman,
+                      beats: Math.max(1, Math.min(12, Math.round(item.beats))),
+                      voicingFilter: 'all',
+                      voicingIndex: 0,
+                      positionLock: 'free',
+                    }
+                  })
                 pushUndoSnapshot()
                 setSectionA(nextSlots)
                 setActiveSection('A')
@@ -2812,6 +2833,74 @@ export default function App() {
                 if (autoPlay && nextSlots.length > 0) {
                   setTimeout(() => setIsPlaying(true), 60)
                 }
+              }}
+              onSaveChordDraft={(draftName, chords, importedBpm) => {
+                stopPlayback()
+                const detected = detectKeyFromChords(chords.map((c) => c.symbol))
+                const nextRootKey = detected?.rootKey ?? rootKey
+                const nextMode = detected?.mode ?? mode
+                setRootKey(nextRootKey)
+                setMode(nextMode)
+                setBpm(importedBpm)
+                setCustomChordOverride(null)
+                const keyDiatonic = getDiatonicChords(nextRootKey, nextMode, complexity)
+                const nextSlots: ProgressionSlot[] = chords
+                  .slice(0, MAX_SLOTS)
+                  .map((item, i) => {
+                    const itemRoot = getChordInfo(item.symbol).root
+                    const matched = keyDiatonic.find(
+                      (dc) =>
+                        dc.symbol === item.symbol ||
+                        (dc.root === itemRoot &&
+                          getChordInfo(dc.symbol).quality ===
+                            getChordInfo(item.symbol).quality),
+                    )
+                    return {
+                      id: `yt-draft-${Date.now()}-${i}`,
+                      symbol: item.symbol,
+                      roman: matched?.roman,
+                      beats: Math.max(1, Math.min(12, Math.round(item.beats))),
+                      voicingFilter: 'all',
+                      voicingIndex: 0,
+                      positionLock: 'free',
+                    }
+                  })
+                pushUndoSnapshot()
+                setSectionA(nextSlots)
+                setActiveSection('A')
+                setShowProgression(true)
+
+                const nextDraft: SavedDraft = {
+                  id: `draft-${Date.now()}`,
+                  name: draftName,
+                  rootKey: nextRootKey,
+                  mode: nextMode,
+                  bpm: importedBpm,
+                  timeSignature,
+                  metronomeAccent,
+                  rhythmId,
+                  capo,
+                  tuningId,
+                  slots: nextSlots.map(normalizeSlot),
+                  slotsB: [],
+                  updatedAt: Date.now(),
+                }
+                localMutationVersionRef.current += 1
+                clearLocalDelete('drafts', nextDraft.id)
+                setSavedDrafts((prev) => [nextDraft, ...prev].slice(0, 20))
+                if (authUser && initialSyncDoneRef.current) {
+                  void upsertRemoteItem(authUser.uid, 'drafts', nextDraft).catch(
+                    (err) => {
+                      const offline =
+                        typeof navigator !== 'undefined' && !navigator.onLine
+                      setSyncStatus(offline ? 'offline' : 'error')
+                      setSyncError(
+                        err instanceof Error ? err.message : String(err),
+                      )
+                    },
+                  )
+                }
+                return { rootKey: nextRootKey, mode: nextMode }
               }}
             />
           </div>

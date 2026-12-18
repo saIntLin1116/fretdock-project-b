@@ -713,3 +713,128 @@ export function searchChordSuggestions(rawQuery: string, limit = 8): string[] {
 
   return results.slice(0, limit)
 }
+
+export interface DetectedKeyResult {
+  rootKey: RootKey
+  mode: Mode
+  score: number
+}
+
+/**
+ * Automatically detect the most likely musical key (RootKey + Mode)
+ * from a list of chord symbols using diatonic function matching,
+ * scale-tone coverage, and tonic start/end cadence heuristics.
+ */
+export function detectKeyFromChords(
+  chordSymbols: string[],
+): DetectedKeyResult | null {
+  const parsedChords = chordSymbols
+    .map((sym) => {
+      const info = getChordInfo(sym)
+      if (info.notes.length === 0 || !info.root) return null
+      const rootChroma = Note.chroma(info.root)
+      if (rootChroma === undefined) return null
+      return {
+        symbol: sym,
+        rootChroma,
+        quality: info.quality,
+        chromas: info.chromas,
+        isDominant7: /7(?!.*maj)/i.test(sym) && info.quality === 'Major',
+      }
+    })
+    .filter((c): c is NonNullable<typeof c> => c !== null)
+
+  if (parsedChords.length === 0) return null
+
+  const modes: Mode[] = ['major', 'minor', 'harmonicMinor']
+  let best: DetectedKeyResult | null = null
+
+  for (const candidateRoot of ROOT_KEYS) {
+    const rootKeyChroma = Note.chroma(candidateRoot) ?? 0
+    for (const candidateMode of modes) {
+      const scaleChromas = new Set(getKeyScaleNotes(candidateRoot, candidateMode).chromas)
+      const diatonicTriads = getDiatonicChords(candidateRoot, candidateMode, 'triad')
+      const diatonicMap = new Map<
+        number,
+        { degreeIndex: number; quality: string }
+      >()
+      for (const dc of diatonicTriads) {
+        const c = Note.chroma(dc.root)
+        if (c !== undefined) {
+          diatonicMap.set(c, {
+            degreeIndex: dc.degreeIndex,
+            quality: getChordInfo(dc.symbol).quality,
+          })
+        }
+      }
+
+      let score = 0
+      let hasHarmonicLeadingToneDom = false
+
+      parsedChords.forEach((ch, idx) => {
+        const inScaleCount = ch.chromas.filter((c) => scaleChromas.has(c)).length
+        const outScaleCount = ch.chromas.length - inScaleCount
+        score += (inScaleCount / Math.max(1, ch.chromas.length)) * 2.2 - outScaleCount * 1.4
+
+        const dia = diatonicMap.get(ch.rootChroma)
+        if (dia) {
+          if (dia.quality === ch.quality) {
+            score += 4
+            if (dia.degreeIndex === 0) score += 1.4
+            if (dia.degreeIndex === 4) {
+              score += 1.0
+              if (candidateMode === 'harmonicMinor' && ch.quality === 'Major') {
+                hasHarmonicLeadingToneDom = true
+              }
+            }
+            if (dia.degreeIndex === 3) score += 0.5
+          } else if (
+            candidateMode === 'minor' &&
+            dia.degreeIndex === 4 &&
+            ch.quality === 'Major'
+          ) {
+            // V or V7 borrowed from harmonic minor is very common in minor keys
+            score += 2.2
+          } else {
+            score += 0.6
+          }
+        }
+
+        // First & last chord tonic resolution heuristic
+        const isFirst = idx === 0
+        const isLast = idx === parsedChords.length - 1
+        if ((isFirst || isLast) && ch.rootChroma === rootKeyChroma) {
+          const expectedTonicQuality =
+            candidateMode === 'major' ? 'Major' : 'Minor'
+          if (ch.quality === expectedTonicQuality) {
+            score += isFirst ? 2.4 : 2.6
+          }
+        }
+
+        // Cadence bonus: V -> I or V7 -> I
+        if (idx > 0) {
+          const prev = parsedChords[idx - 1]
+          const prevRel = (prev.rootChroma - rootKeyChroma + 12) % 12
+          if (
+            prevRel === 7 &&
+            prev.quality === 'Major' &&
+            ch.rootChroma === rootKeyChroma
+          ) {
+            score += 2.2
+          }
+        }
+      })
+
+      // Prefer natural minor over harmonicMinor unless V (major) is actually present
+      if (candidateMode === 'harmonicMinor' && !hasHarmonicLeadingToneDom) {
+        score -= 1.8
+      }
+
+      if (!best || score > best.score) {
+        best = { rootKey: candidateRoot, mode: candidateMode, score }
+      }
+    }
+  }
+
+  return best
+}
