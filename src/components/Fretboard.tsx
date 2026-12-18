@@ -98,7 +98,17 @@ interface FretboardProps {
   isFavorited: boolean
   onToggleFavorite: () => void
   onToggleMajorMinor: () => void
-  onAddChord: (symbol: string, roman?: string) => void
+  onAddChord: (
+    symbol: string,
+    roman?: string,
+    customFrets?: (number | null)[],
+  ) => void
+  isReverseFavorited?: (frets: (number | null)[], symbol?: string) => boolean
+  onToggleReverseFavorite?: (
+    symbol: string,
+    frets: (number | null)[],
+    isUnnamed: boolean,
+  ) => void
   onStrum: () => void
   onArpeggio: () => void
   onStrumMidiNotes: (midiNotes: number[]) => void
@@ -159,6 +169,8 @@ export function Fretboard({
   onToggleFavorite,
   onToggleMajorMinor,
   onAddChord,
+  isReverseFavorited,
+  onToggleReverseFavorite,
   onStrum,
   onArpeggio,
   onStrumMidiNotes,
@@ -835,13 +847,39 @@ export function Fretboard({
                     <button
                       type="button"
                       onClick={() =>
-                        onAddChord(det.symbol, det.romanInKey ?? undefined)
+                        onAddChord(
+                          det.symbol,
+                          det.romanInKey ?? undefined,
+                          [...reverseFrets],
+                        )
                       }
                       title={t.addToProg}
-                      className="border-l border-white/[0.08] px-1.5 py-1.5 text-zinc-300 transition hover:bg-amber-500/25 hover:text-amber-200"
+                      className="border-l border-white/[0.08] px-1.5 py-1.5 text-emerald-300 transition hover:bg-white/[0.08] hover:text-emerald-200"
                     >
                       <Plus className="h-3 w-3" />
                     </button>
+                    {onToggleReverseFavorite && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onToggleReverseFavorite(det.symbol, reverseFrets, false)
+                        }
+                        title={
+                          isReverseFavorited?.(reverseFrets, det.symbol)
+                            ? t.favRemove
+                            : t.favAdd
+                        }
+                        className="border-l border-white/[0.08] px-1.5 py-1.5 text-amber-300 transition hover:bg-white/[0.08] hover:text-amber-200"
+                      >
+                        <Star
+                          className={`h-3 w-3 ${
+                            isReverseFavorited?.(reverseFrets, det.symbol)
+                              ? 'fill-amber-400 text-amber-400'
+                              : 'text-amber-300'
+                          }`}
+                        />
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -849,6 +887,66 @@ export function Fretboard({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onToggleReverseFavorite &&
+              (() => {
+                const primaryDetected = detectedChords[0]
+                const isUnnamed = !primaryDetected
+                const targetSymbol =
+                  primaryDetected?.symbol ??
+                  formatCustomChordFallbackLabel(
+                    reverseFrets,
+                    tuningId,
+                    capo,
+                    preferFlats,
+                  )
+                const favActive = Boolean(
+                  reverseSoundingMidis.length > 0 &&
+                    isReverseFavorited?.(reverseFrets, targetSymbol),
+                )
+                return (
+                  <button
+                    type="button"
+                    disabled={reverseSoundingMidis.length === 0}
+                    onClick={() =>
+                      onToggleReverseFavorite(
+                        targetSymbol,
+                        reverseFrets,
+                        isUnnamed,
+                      )
+                    }
+                    title={favActive ? t.favRemove : t.favAdd}
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-amber-300 transition hover:border-white/20 hover:bg-white/[0.08] hover:text-amber-200 disabled:opacity-40"
+                  >
+                    <Star
+                      className={`h-3.5 w-3.5 ${
+                        favActive ? 'fill-amber-400 text-amber-400' : 'text-amber-300'
+                      }`}
+                    />
+                    <span>{favActive ? t.favRemove : t.favAdd}</span>
+                  </button>
+                )
+              })()}
+            {reverseSoundingMidis.length > 0 && detectedChords.length === 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  onAddChord(
+                    formatCustomChordFallbackLabel(
+                      reverseFrets,
+                      tuningId,
+                      capo,
+                      preferFlats,
+                    ),
+                    undefined,
+                    [...reverseFrets],
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-emerald-300 transition hover:border-white/20 hover:bg-white/[0.08] hover:text-emerald-200"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t.addToProg}
+              </button>
+            )}
             <button
               type="button"
               disabled={reverseSoundingMidis.length === 0}

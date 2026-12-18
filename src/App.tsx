@@ -305,13 +305,10 @@ export default function App() {
     [primarySelectedSlotId, progression],
   )
 
-  const activeCustomVoicing = useMemo(
-    () =>
-      primarySelectedSlot?.customFrets
-        ? buildCustomVoicing(primarySelectedSlot.customFrets, tuningId)
-        : null,
-    [primarySelectedSlot, tuningId],
-  )
+  const [standaloneCustomFavorite, setStandaloneCustomFavorite] = useState<{
+    symbol: string
+    frets: (number | null)[]
+  } | null>(null)
 
   // Panel visibility toggles & Favorites / Guide
   const [showSubstitutions, setShowSubstitutions] = useState<boolean>(false)
@@ -602,6 +599,21 @@ export default function App() {
 
   const selectedDiatonic = diatonicChords[selectedDegreeIndex] ?? diatonicChords[0]
   const activeSoundingChord = customChordOverride ?? selectedDiatonic.symbol
+
+  const effectiveCustomFrets =
+    primarySelectedSlot?.customFrets ??
+    (standaloneCustomFavorite &&
+    standaloneCustomFavorite.symbol === activeSoundingChord
+      ? standaloneCustomFavorite.frets
+      : null)
+
+  const activeCustomVoicing = useMemo(
+    () =>
+      effectiveCustomFrets
+        ? buildCustomVoicing(effectiveCustomFrets, tuningId)
+        : null,
+    [effectiveCustomFrets, tuningId],
+  )
 
   const preferFlats =
     FLAT_ROOTS.has(rootKey) || (mode !== 'major' && rootKey === 'C')
@@ -1404,6 +1416,7 @@ export default function App() {
   const handleChangeVoicingFilter = (nextFilter: VoicingFilter) => {
     setVoicingFilter(nextFilter)
     setVoicingIndex(0)
+    setStandaloneCustomFavorite(null)
     if (selectedSlotIds.length > 0) {
       const idSet = new Set(selectedSlotIds)
       setProgression((prev) =>
@@ -1422,6 +1435,7 @@ export default function App() {
   const handleChangeStringSet = (nextSet: StringSetFilter) => {
     setStringSetFilter(nextSet)
     setVoicingIndex(0)
+    setStandaloneCustomFavorite(null)
     if (selectedSlotIds.length > 0) {
       const idSet = new Set(selectedSlotIds)
       setProgression((prev) =>
@@ -1450,6 +1464,7 @@ export default function App() {
   const handleChangePositionLock = (nextLock: PositionLockPreset) => {
     setPositionLock(nextLock)
     setVoicingIndex(0)
+    setStandaloneCustomFavorite(null)
     if (selectedSlotIds.length > 0) {
       const idSet = new Set(selectedSlotIds)
       setProgression((prev) =>
@@ -1477,6 +1492,7 @@ export default function App() {
 
   const handleChangeVoicingIndex = (idx: number) => {
     setVoicingIndex(idx)
+    setStandaloneCustomFavorite(null)
     if (selectedSlotIds.length > 0) {
       const idSet = new Set(selectedSlotIds)
       setProgression((prev) =>
@@ -1525,12 +1541,14 @@ export default function App() {
   }
 
   const handleResetCustomVoicing = () => {
-    if (!primarySelectedSlotId) return
-    setProgression((prev) =>
-      prev.map((s) =>
-        s.id === primarySelectedSlotId ? { ...s, customFrets: undefined } : s,
-      ),
-    )
+    setStandaloneCustomFavorite(null)
+    if (primarySelectedSlotId) {
+      setProgression((prev) =>
+        prev.map((s) =>
+          s.id === primarySelectedSlotId ? { ...s, customFrets: undefined } : s,
+        ),
+      )
+    }
     void audioEngine.strumChord(
       getSoundingMidiNotes(activeSoundingChord, safeVoicingIndex),
     )
@@ -1552,9 +1570,15 @@ export default function App() {
     symbol: string,
     roman?: string,
     insertAtIndex?: number,
+    customFrets?: (number | null)[],
   ) => {
     setShowProgression(true)
     setProgression((prev) => {
+      const resolvedCustomFrets =
+        customFrets ??
+        (symbol === activeSoundingChord && effectiveCustomFrets
+          ? [...effectiveCustomFrets]
+          : undefined)
       const newSlot: ProgressionSlot = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         symbol,
@@ -1564,6 +1588,7 @@ export default function App() {
         voicingIndex: symbol === activeSoundingChord ? safeVoicingIndex : 0,
         positionLock,
         stringSetFilter,
+        ...(resolvedCustomFrets ? { customFrets: resolvedCustomFrets } : {}),
       }
       if (insertAtIndex !== undefined && insertAtIndex >= 0 && insertAtIndex <= prev.length) {
         if (prev.length >= MAX_SLOTS) {
@@ -1839,19 +1864,45 @@ export default function App() {
     })
   }
 
+  const areFretsEqual = (
+    a?: (number | null)[] | null,
+    b?: (number | null)[] | null,
+  ): boolean => {
+    if (!a || !b || a.length !== 6 || b.length !== 6) return false
+    return a.every((v, idx) => v === b[idx])
+  }
+
   // Match if exact current chord + voicing + position + capo + tuning is already in Favorites
   const matchingFavorite = useMemo(
     () =>
-      favorites.find(
-        (f) =>
+      favorites.find((f) => {
+        if (effectiveCustomFrets) {
+          return (
+            areFretsEqual(f.customFrets, effectiveCustomFrets) &&
+            f.capo === capo &&
+            f.tuningId === tuningId
+          )
+        }
+        return (
+          !f.customFrets &&
           f.symbol === activeSoundingChord &&
           f.voicingFilter === voicingFilter &&
           f.voicingIndex === safeVoicingIndex &&
           f.positionLock === positionLock &&
           f.capo === capo &&
-          f.tuningId === tuningId,
-      ) ?? null,
-    [favorites, activeSoundingChord, voicingFilter, safeVoicingIndex, positionLock, capo, tuningId],
+          f.tuningId === tuningId
+        )
+      }) ?? null,
+    [
+      favorites,
+      effectiveCustomFrets,
+      activeSoundingChord,
+      voicingFilter,
+      safeVoicingIndex,
+      positionLock,
+      capo,
+      tuningId,
+    ],
   )
 
   const handleRemoveFavoriteById = useCallback(
@@ -1917,7 +1968,11 @@ export default function App() {
           : voicingFilter === 'standard'
             ? 'Std'
             : 'Voicing'
-    const tag = `${typeTag} #${safeVoicingIndex + 1}`
+    const tag = effectiveCustomFrets
+      ? lang === 'zh'
+        ? '自訂'
+        : 'Custom'
+      : `${typeTag} #${safeVoicingIndex + 1}`
     const nextFav: FavoriteChord = {
       id: `fav-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       symbol: activeSoundingChord,
@@ -1927,6 +1982,65 @@ export default function App() {
       capo,
       tuningId,
       tag,
+      ...(effectiveCustomFrets ? { customFrets: [...effectiveCustomFrets] } : {}),
+      updatedAt: Date.now(),
+    }
+    localMutationVersionRef.current += 1
+    clearLocalDelete('favorites', nextFav.id)
+    setFavorites((prev) => [nextFav, ...prev].slice(0, 30))
+    if (authUser && initialSyncDoneRef.current) {
+      void upsertRemoteItem(authUser.uid, 'favorites', nextFav).catch((err) => {
+        const offline = typeof navigator !== 'undefined' && !navigator.onLine
+        setSyncStatus(offline ? 'offline' : 'error')
+        setSyncError(err instanceof Error ? err.message : String(err))
+      })
+    }
+  }
+
+  const isReverseFavorited = useCallback(
+    (frets: (number | null)[], symbol?: string): boolean =>
+      favorites.some(
+        (f) =>
+          areFretsEqual(f.customFrets, frets) &&
+          f.capo === capo &&
+          f.tuningId === tuningId &&
+          (symbol === undefined || f.symbol === symbol),
+      ),
+    [favorites, capo, tuningId],
+  )
+
+  const handleToggleReverseFavorite = (
+    symbol: string,
+    frets: (number | null)[],
+    isUnnamed: boolean,
+  ) => {
+    const existing = favorites.find(
+      (f) =>
+        areFretsEqual(f.customFrets, frets) &&
+        f.capo === capo &&
+        f.tuningId === tuningId &&
+        f.symbol === symbol,
+    )
+    if (existing) {
+      handleRemoveFavoriteById(existing.id)
+      return
+    }
+    const nextFav: FavoriteChord = {
+      id: `fav-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      symbol,
+      voicingFilter: 'all',
+      voicingIndex: 0,
+      positionLock: 'free',
+      capo,
+      tuningId,
+      tag: isUnnamed
+        ? lang === 'zh'
+          ? '自訂'
+          : 'Custom'
+        : lang === 'zh'
+          ? '反查'
+          : 'Reverse',
+      customFrets: [...frets],
       updatedAt: Date.now(),
     }
     localMutationVersionRef.current += 1
@@ -1949,6 +2063,9 @@ export default function App() {
     setCapo(fav.capo)
     setTuningId(fav.tuningId)
     setVoicingIndex(fav.voicingIndex)
+    setStandaloneCustomFavorite(
+      fav.customFrets ? { symbol: fav.symbol, frets: [...fav.customFrets] } : null,
+    )
     setViewMode('voicing')
     setShowFretboard(true)
 
@@ -1964,6 +2081,7 @@ export default function App() {
                 voicingIndex: fav.voicingIndex,
                 positionLock: fav.positionLock,
                 stringSetFilter,
+                customFrets: fav.customFrets ? [...fav.customFrets] : undefined,
               }
             : s,
         ),
@@ -1971,15 +2089,17 @@ export default function App() {
     }
 
     void audioEngine.strumChord(
-      getSoundingMidiNotes(
-        fav.symbol,
-        fav.voicingIndex,
-        fav.voicingFilter,
-        fav.positionLock,
-        fav.capo,
-        fav.tuningId,
-        stringSetFilter,
-      ),
+      fav.customFrets
+        ? getCustomFretsSoundingMidi(fav.customFrets, fav.tuningId, fav.capo)
+        : getSoundingMidiNotes(
+            fav.symbol,
+            fav.voicingIndex,
+            fav.voicingFilter,
+            fav.positionLock,
+            fav.capo,
+            fav.tuningId,
+            stringSetFilter,
+          ),
     )
   }
 
@@ -1998,6 +2118,7 @@ export default function App() {
           voicingIndex: fav.voicingIndex,
           positionLock: fav.positionLock,
           stringSetFilter,
+          ...(fav.customFrets ? { customFrets: [...fav.customFrets] } : {}),
         },
       ]
     })
@@ -2796,12 +2917,16 @@ export default function App() {
                 isFavorited={matchingFavorite !== null}
                 onToggleFavorite={handleToggleFavorite}
                 onToggleMajorMinor={handleToggleMajorMinor}
-                onAddChord={handleAddToProgression}
+                onAddChord={(sym, rom, customFrets) =>
+                  handleAddToProgression(sym, rom, undefined, customFrets)
+                }
+                isReverseFavorited={isReverseFavorited}
+                onToggleReverseFavorite={handleToggleReverseFavorite}
                 onStrum={() =>
                   void audioEngine.strumChord(
-                    primarySelectedSlot?.customFrets
+                    effectiveCustomFrets
                       ? getCustomFretsSoundingMidi(
-                          primarySelectedSlot.customFrets,
+                          effectiveCustomFrets,
                           tuningId,
                           capo,
                         )
@@ -2810,9 +2935,9 @@ export default function App() {
                 }
                 onArpeggio={() =>
                   void audioEngine.strumChord(
-                    primarySelectedSlot?.customFrets
+                    effectiveCustomFrets
                       ? getCustomFretsSoundingMidi(
-                          primarySelectedSlot.customFrets,
+                          effectiveCustomFrets,
                           tuningId,
                           capo,
                         )

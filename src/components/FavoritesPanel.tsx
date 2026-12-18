@@ -14,6 +14,8 @@ export interface FavoriteChord {
   tuningId: TuningId
   /** Short human-readable badge e.g. 'Drop 2 · #2' or 'Std · #1' */
   tag: string
+  /** Optional custom 6-string frets (e.g. saved from Reverse Finder or drag-edited voicing) */
+  customFrets?: (number | null)[]
   updatedAt?: number
 }
 
