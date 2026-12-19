@@ -1510,20 +1510,26 @@ export default function App() {
     detectedSymbol: string,
     detectedRoman?: string,
   ) => {
-    if (!primarySelectedSlotId) return
     stopPlayback()
-    setProgression((prev) =>
-      prev.map((s) =>
-        s.id === primarySelectedSlotId
-          ? {
-              ...s,
-              symbol: detectedSymbol,
-              roman: detectedRoman,
-              customFrets: newFrets,
-            }
-          : s,
-      ),
-    )
+    if (primarySelectedSlotId) {
+      setProgression((prev) =>
+        prev.map((s) =>
+          s.id === primarySelectedSlotId
+            ? {
+                ...s,
+                symbol: detectedSymbol,
+                roman: detectedRoman,
+                customFrets: newFrets,
+              }
+            : s,
+        ),
+      )
+    } else {
+      setStandaloneCustomFavorite({
+        symbol: detectedSymbol,
+        frets: [...newFrets],
+      })
+    }
     setCustomChordOverride(detectedSymbol)
     const midis = getCustomFretsSoundingMidi(newFrets, tuningId, capo)
     if (midis.length > 0) {
@@ -1532,12 +1538,17 @@ export default function App() {
   }
 
   const handleRenameCustomVoicing = (symbol: string, roman?: string) => {
-    if (!primarySelectedSlotId) return
-    setProgression((prev) =>
-      prev.map((s) =>
-        s.id === primarySelectedSlotId ? { ...s, symbol, roman } : s,
-      ),
-    )
+    if (primarySelectedSlotId) {
+      setProgression((prev) =>
+        prev.map((s) =>
+          s.id === primarySelectedSlotId ? { ...s, symbol, roman } : s,
+        ),
+      )
+    } else {
+      setStandaloneCustomFavorite((prev) =>
+        prev ? { ...prev, symbol } : null,
+      )
+    }
     setCustomChordOverride(symbol)
   }
 
@@ -3040,7 +3051,7 @@ export default function App() {
                 }
                 onPlayNote={(soundingMidi) => void audioEngine.playNote(soundingMidi)}
                 onStartInteractiveNote={(soundingMidi) => audioEngine.startInteractiveNote(soundingMidi)}
-                canDragEditVoicing={Boolean(primarySelectedSlotId)}
+                canDragEditVoicing={true}
                 selectedSlotId={primarySelectedSlotId}
                 customVoicing={activeCustomVoicing}
                 onDragEditVoicing={handleDragEditVoicing}

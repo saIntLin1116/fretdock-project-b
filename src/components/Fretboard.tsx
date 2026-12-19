@@ -1921,7 +1921,13 @@ export function Fretboard({
             </span>
           </div>
           <span className="text-[11px] text-cyan-200/75">
-            {lang === 'zh' ? '放開即更新此草稿格' : 'Release to update slot'}
+            {selectedSlotId
+              ? lang === 'zh'
+                ? '放開即更新此草稿格'
+                : 'Release to update slot'
+              : lang === 'zh'
+                ? '放開後可按「加入進行」存入草稿條'
+                : 'Release, then click Add to save to bar'}
           </span>
         </div>
       )}
@@ -1970,15 +1976,34 @@ export function Fretboard({
                 </span>
               )}
             </div>
-            {onResetCustomVoicing && (
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={onResetCustomVoicing}
-                className="rounded-md border border-white/[0.12] bg-white/[0.05] px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-200"
+                onClick={() => {
+                  const matched = dragDetectedChords.find(
+                    (d) => d.symbol === soundingChordSymbol,
+                  )
+                  onAddChord(
+                    soundingChordSymbol,
+                    matched?.romanInKey ?? undefined,
+                    [...customVoicing.frets],
+                  )
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
               >
-                {lang === 'zh' ? '還原預設指型' : 'Reset Voicing'}
+                <Plus className="h-3 w-3" />
+                {lang === 'zh' ? '加入進行草稿條' : 'Add to Progression'}
               </button>
-            )}
+              {onResetCustomVoicing && (
+                <button
+                  type="button"
+                  onClick={onResetCustomVoicing}
+                  className="rounded-md border border-white/[0.12] bg-white/[0.05] px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-200"
+                >
+                  {lang === 'zh' ? '還原預設指型' : 'Reset Voicing'}
+                </button>
+              )}
+            </div>
           </div>
         )}
 
