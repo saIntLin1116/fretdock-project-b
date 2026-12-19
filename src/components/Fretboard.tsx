@@ -210,6 +210,10 @@ export function Fretboard({
     }>(),
   )
   const [activeFretKeys, setActiveFretKeys] = useState<Set<string>>(() => new Set())
+  const [hoveredCell, setHoveredCell] = useState<{
+    stringIdx: number
+    fret: number
+  } | null>(null)
   const [activeCagedBox, setActiveCagedBox] = useState<1 | 2 | 3 | 4 | 5 | null>(null)
   const previousGlobalRoot = useRef(rootKey)
   const chordScaleRecommendations = useMemo(
@@ -559,6 +563,24 @@ export function Fretboard({
   }
 
   const handlePointerMove = (event: PointerEvent<SVGSVGElement>) => {
+    const hoverTarget =
+      event.pointerType === 'mouse' || event.pointerType === 'pen'
+        ? getFretboardCell(event)
+        : null
+    if (event.pointerType === 'mouse' || event.pointerType === 'pen') {
+      setHoveredCell((prev) => {
+        if (!hoverTarget) return prev ? null : prev
+        if (
+          prev &&
+          prev.stringIdx === hoverTarget.stringIdx &&
+          prev.fret === hoverTarget.fret
+        ) {
+          return prev
+        }
+        return hoverTarget
+      })
+    }
+
     if (isReverseMode) return
 
     if (dragEdit && dragEdit.pointerId === event.pointerId) {
@@ -2140,6 +2162,7 @@ export function Fretboard({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
+          onPointerLeave={() => setHoveredCell(null)}
           role="img"
           aria-label="Interactive Guitar Fretboard"
         >
@@ -2515,17 +2538,33 @@ export function Fretboard({
                     fill="transparent"
                   />
 
-                  {!isHighlighted && !isScaleTone && (
-                    <circle
-                      cx={cx}
-                      cy={y}
-                      r={9}
-                      className={`transition ${
-                        isReverseMode
-                          ? 'fill-cyan-400/0 group-hover:fill-cyan-400/25'
-                          : 'fill-white/0 group-hover:fill-white/10'
-                      }`}
-                    />
+                  {!isHighlighted && !isScaleTone && !isMutedGhostHit && (
+                    <g className="pointer-events-none opacity-0 transition group-hover:opacity-100">
+                      <circle
+                        cx={cx}
+                        cy={y}
+                        r={10}
+                        fill={
+                          isReverseMode
+                            ? 'rgba(34, 211, 238, 0.22)'
+                            : 'rgba(255, 255, 255, 0.14)'
+                        }
+                        stroke={
+                          isReverseMode
+                            ? 'rgba(34, 211, 238, 0.55)'
+                            : 'rgba(255, 255, 255, 0.35)'
+                        }
+                        strokeWidth={1.1}
+                      />
+                      <text
+                        x={cx}
+                        y={y + 3.2}
+                        textAnchor="middle"
+                        className="fill-zinc-100 font-mono text-[9px] font-semibold"
+                      >
+                        {noteName}
+                      </text>
+                    </g>
                   )}
 
                   {isScaleTone && (
@@ -2712,6 +2751,63 @@ export function Fretboard({
               )
             })
           })}
+
+          {/* Top-layer floating pitch preview pill on hover or drag-edit */}
+          {(() => {
+            const previewCell = dragEdit
+              ? {
+                  stringIdx: dragEdit.targetStringIdx,
+                  fret: dragEdit.targetFret,
+                }
+              : hoveredCell
+            if (!previewCell) return null
+            const previewKey = `${previewCell.stringIdx}-${previewCell.fret}`
+            if (!dragEdit && activeFretKeys.has(previewKey)) return null
+            const y = getStringY(previewCell.stringIdx)
+            const cx = getDotX(previewCell.fret)
+            const shapeMidi = tuning.midi[previewCell.stringIdx] + previewCell.fret
+            const displayMidi =
+              capo > 0 && capoPitchMode === 'sounding' ? shapeMidi + capo : shapeMidi
+            const previewNoteLabel = spellMidiNote(
+              displayMidi,
+              isScaleMode
+                ? scaleMap.soundingNotes
+                : capo > 0 && capoPitchMode === 'sounding'
+                  ? []
+                  : preferredSpellingNotes,
+              preferFlats,
+            )
+            const octave = Math.floor(displayMidi / 12) - 1
+            const pillText = `${previewNoteLabel}${octave}`
+            const pillW = 44
+            const pillH = 19
+            const pillX = Math.max(4, Math.min(width - pillW - 4, cx - pillW / 2))
+            const pillY = y < 40 ? y + 14 : y - 32
+            return (
+              <g className="pointer-events-none">
+                <rect
+                  x={pillX}
+                  y={pillY}
+                  width={pillW}
+                  height={pillH}
+                  rx={6}
+                  fill="#0b0f19"
+                  stroke={dragEdit ? '#22d3ee' : 'rgba(148, 163, 184, 0.7)'}
+                  strokeWidth={1.3}
+                />
+                <text
+                  x={pillX + pillW / 2}
+                  y={pillY + 13}
+                  textAnchor="middle"
+                  className={`font-mono text-[10.5px] font-bold ${
+                    dragEdit ? 'fill-cyan-200' : 'fill-zinc-100'
+                  }`}
+                >
+                  {pillText}
+                </text>
+              </g>
+            )
+          })()}
 
           {/* Top-layer floating note pills directly above every currently pressed/sliding fret */}
           {[...activeFretKeys].map((key) => {
