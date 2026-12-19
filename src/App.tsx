@@ -608,6 +608,26 @@ export default function App() {
       ? standaloneCustomFavorite.frets
       : null)
 
+  const deselectProgressionSlots = useCallback(() => {
+    if (primarySelectedSlot) {
+      setCustomChordOverride(primarySelectedSlot.symbol)
+      setVoicingFilter(primarySelectedSlot.voicingFilter ?? 'all')
+      setPositionLock(primarySelectedSlot.positionLock ?? 'free')
+      setVoicingIndex(primarySelectedSlot.voicingIndex ?? 0)
+      setStringSetFilter(primarySelectedSlot.stringSetFilter ?? 'all')
+      setStandaloneCustomFavorite(
+        primarySelectedSlot.customFrets
+          ? {
+              symbol: primarySelectedSlot.symbol,
+              frets: [...primarySelectedSlot.customFrets],
+            }
+          : null,
+      )
+    }
+    setSelectedSlotIds([])
+    setAnchorSlotId(null)
+  }, [primarySelectedSlot])
+
   const activeCustomVoicing = useMemo(
     () =>
       effectiveCustomFrets
@@ -1038,8 +1058,7 @@ export default function App() {
       if (e.code === 'Escape') {
         if (kbNavVisible) setKbNavVisible(false)
         if (selectedSlotIds.length > 0) {
-          setSelectedSlotIds([])
-          setAnchorSlotId(null)
+          deselectProgressionSlots()
         }
         return
       }
@@ -1177,6 +1196,7 @@ export default function App() {
   }, [
     progression.length,
     selectedSlotIds.length,
+    deselectProgressionSlots,
     kbNavVisible,
     workspaceTab,
     showSpotlightTour,
@@ -3181,8 +3201,7 @@ export default function App() {
 
                 // Normal click: toggle single selection
                 if (selectedSlotIds.length === 1 && selectedSlotIds[0] === slot.id) {
-                  setSelectedSlotIds([])
-                  setAnchorSlotId(null)
+                  deselectProgressionSlots()
                   return
                 }
 
@@ -3190,10 +3209,7 @@ export default function App() {
                 setKbNavVisible(true)
                 focusProgressionSlot(slot)
               }}
-              onDeselectSlot={() => {
-                setSelectedSlotIds([])
-                setAnchorSlotId(null)
-              }}
+              onDeselectSlot={deselectProgressionSlots}
               onUpdateSlot={handleUpdateSlot}
               onBatchUpdateSlots={handleBatchUpdateSlots}
               onStepSlotVoicing={handleStepSlotVoicing}
