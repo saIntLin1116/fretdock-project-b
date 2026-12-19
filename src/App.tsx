@@ -311,6 +311,18 @@ export default function App() {
     frets: (number | null)[]
   } | null>(null)
 
+  const preDragSnapshotRef = useRef<{
+    customChordOverride: string | null
+    voicingFilter: VoicingFilter
+    voicingIndex: number
+    positionLock: PositionLockPreset
+    stringSetFilter: StringSetFilter
+    standaloneCustomFavorite: {
+      symbol: string
+      frets: (number | null)[]
+    } | null
+  } | null>(null)
+
   // Panel visibility toggles & Favorites / Guide
   const [showSubstitutions, setShowSubstitutions] = useState<boolean>(false)
   const [showFretboard, setShowFretboard] = useState<boolean>(true)
@@ -609,6 +621,7 @@ export default function App() {
       : null)
 
   const deselectProgressionSlots = useCallback(() => {
+    preDragSnapshotRef.current = null
     if (primarySelectedSlot) {
       setCustomChordOverride(primarySelectedSlot.symbol)
       setVoicingFilter(primarySelectedSlot.voicingFilter ?? 'all')
@@ -1438,6 +1451,7 @@ export default function App() {
     setVoicingFilter(nextFilter)
     setVoicingIndex(0)
     setStandaloneCustomFavorite(null)
+    preDragSnapshotRef.current = null
     if (selectedSlotIds.length > 0) {
       const idSet = new Set(selectedSlotIds)
       setProgression((prev) =>
@@ -1457,6 +1471,7 @@ export default function App() {
     setStringSetFilter(nextSet)
     setVoicingIndex(0)
     setStandaloneCustomFavorite(null)
+    preDragSnapshotRef.current = null
     if (selectedSlotIds.length > 0) {
       const idSet = new Set(selectedSlotIds)
       setProgression((prev) =>
@@ -1486,6 +1501,7 @@ export default function App() {
     setPositionLock(nextLock)
     setVoicingIndex(0)
     setStandaloneCustomFavorite(null)
+    preDragSnapshotRef.current = null
     if (selectedSlotIds.length > 0) {
       const idSet = new Set(selectedSlotIds)
       setProgression((prev) =>
@@ -1514,6 +1530,7 @@ export default function App() {
   const handleChangeVoicingIndex = (idx: number) => {
     setVoicingIndex(idx)
     setStandaloneCustomFavorite(null)
+    preDragSnapshotRef.current = null
     if (selectedSlotIds.length > 0) {
       const idSet = new Set(selectedSlotIds)
       setProgression((prev) =>
@@ -1545,6 +1562,21 @@ export default function App() {
         ),
       )
     } else {
+      if (!preDragSnapshotRef.current) {
+        preDragSnapshotRef.current = {
+          customChordOverride,
+          voicingFilter,
+          voicingIndex: safeVoicingIndex,
+          positionLock,
+          stringSetFilter,
+          standaloneCustomFavorite: standaloneCustomFavorite
+            ? {
+                symbol: standaloneCustomFavorite.symbol,
+                frets: [...standaloneCustomFavorite.frets],
+              }
+            : null,
+        }
+      }
       setStandaloneCustomFavorite({
         symbol: detectedSymbol,
         frets: [...newFrets],
@@ -1574,6 +1606,7 @@ export default function App() {
 
   const handleResetCustomVoicing = () => {
     setStandaloneCustomFavorite(null)
+    preDragSnapshotRef.current = null
     if (primarySelectedSlotId) {
       setProgression((prev) =>
         prev.map((s) =>
@@ -1604,6 +1637,11 @@ export default function App() {
     insertAtIndex?: number,
     customFrets?: (number | null)[],
   ) => {
+    const isAddingCurrentDraggedChord =
+      !primarySelectedSlotId &&
+      preDragSnapshotRef.current !== null &&
+      symbol === activeSoundingChord
+
     setShowProgression(true)
     setProgression((prev) => {
       const resolvedCustomFrets =
@@ -1636,6 +1674,17 @@ export default function App() {
       if (prev.length >= MAX_SLOTS) return prev
       return [...prev, newSlot]
     })
+
+    if (isAddingCurrentDraggedChord && preDragSnapshotRef.current) {
+      const snap = preDragSnapshotRef.current
+      preDragSnapshotRef.current = null
+      setCustomChordOverride(snap.customChordOverride)
+      setVoicingFilter(snap.voicingFilter)
+      setVoicingIndex(snap.voicingIndex)
+      setPositionLock(snap.positionLock)
+      setStringSetFilter(snap.stringSetFilter)
+      setStandaloneCustomFavorite(snap.standaloneCustomFavorite)
+    }
   }
 
   const handleReorderProgression = (fromIndex: number, insertAtIndex: number) => {
