@@ -32,6 +32,9 @@ export function Tooltip({
 }: TooltipProps) {
   const triggerRef = useRef<HTMLSpanElement | null>(null)
   const timerRef = useRef<number | null>(null)
+  const touchTimerRef = useRef<number | null>(null)
+  const autoHideRef = useRef<number | null>(null)
+  const longPressTriggeredRef = useRef(false)
   const [visible, setVisible] = useState(false)
   const [coords, setCoords] = useState<TooltipCoords | null>(null)
 
@@ -39,6 +42,14 @@ export function Tooltip({
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current)
       timerRef.current = null
+    }
+    if (touchTimerRef.current !== null) {
+      window.clearTimeout(touchTimerRef.current)
+      touchTimerRef.current = null
+    }
+    if (autoHideRef.current !== null) {
+      window.clearTimeout(autoHideRef.current)
+      autoHideRef.current = null
     }
   }, [])
 
@@ -84,6 +95,42 @@ export function Tooltip({
     setVisible(false)
   }
 
+  // Mobile long-press support: hold ~420ms to show tooltip without firing button click
+  const handleTouchStart = () => {
+    clearTimer()
+    longPressTriggeredRef.current = false
+    touchTimerRef.current = window.setTimeout(() => {
+      longPressTriggeredRef.current = true
+      computeCoords()
+      setVisible(true)
+      autoHideRef.current = window.setTimeout(() => {
+        setVisible(false)
+      }, 2800)
+    }, 420)
+  }
+
+  const handleTouchMove = () => {
+    if (touchTimerRef.current !== null) {
+      window.clearTimeout(touchTimerRef.current)
+      touchTimerRef.current = null
+    }
+  }
+
+  const handleTouchEnd = () => {
+    if (touchTimerRef.current !== null) {
+      window.clearTimeout(touchTimerRef.current)
+      touchTimerRef.current = null
+    }
+  }
+
+  const handleClickCapture = (e: React.MouseEvent) => {
+    if (longPressTriggeredRef.current) {
+      e.preventDefault()
+      e.stopPropagation()
+      longPressTriggeredRef.current = false
+    }
+  }
+
   useEffect(() => {
     return () => clearTimer()
   }, [clearTimer])
@@ -96,6 +143,14 @@ export function Tooltip({
       onMouseDown={handleLeave}
       onFocus={handleEnter}
       onBlur={handleLeave}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleLeave}
+      onClickCapture={handleClickCapture}
+      onContextMenu={(e) => {
+        if (longPressTriggeredRef.current) e.preventDefault()
+      }}
       className="inline-flex items-center"
     >
       {children}

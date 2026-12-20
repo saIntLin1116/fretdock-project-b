@@ -2798,23 +2798,33 @@ export default function App() {
             {/* Mobile Row 1: Fav, Sub, Fretboard, Prog, Instrument (dissolves via sm:contents on desktop) */}
             <div className="flex w-full items-center gap-1 sm:contents">
             {/* Compact Mobile toggles for Favorites, Substitutions, Fretboard & Progression */}
-            <button
-              type="button"
-              onClick={() => setShowFavorites((prev) => !prev)}
-              className={`sm:hidden inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
-                showFavorites
-                  ? 'border-blue-500/80 bg-blue-950/70 text-blue-200'
-                  : 'border-blue-500/35 bg-blue-950/30 text-blue-300/85'
-              }`}
+            <Tooltip
+              side="bottom"
+              title={t.favoritesLabel}
+              desc={
+                lang === 'zh'
+                  ? '開啟或隱藏你收藏的常用和弦與把位書籤。'
+                  : 'Show or hide your saved favorite chords and voicings.'
+              }
             >
-              <Star className={`h-3 w-3 ${favorites.length > 0 ? 'fill-blue-300 text-blue-300' : 'text-blue-400/70'}`} />
-              {t.compactFav}
-              {favorites.length > 0 && (
-                <span className="rounded bg-blue-400/20 px-1 font-mono text-[9.5px] text-blue-200">
-                  {favorites.length}
-                </span>
-              )}
-            </button>
+              <button
+                type="button"
+                aria-label={t.favoritesLabel}
+                onClick={() => setShowFavorites((prev) => !prev)}
+                className={`sm:hidden inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
+                  showFavorites
+                    ? 'border-blue-500/80 bg-blue-950/70 text-blue-200'
+                    : 'border-blue-500/35 bg-blue-950/30 text-blue-300/85'
+                }`}
+              >
+                <Star className={`h-3.5 w-3.5 ${favorites.length > 0 ? 'fill-blue-300 text-blue-300' : 'text-blue-400/70'}`} />
+                {favorites.length > 0 && (
+                  <span className="rounded bg-blue-400/20 px-1 font-mono text-[9.5px] text-blue-200">
+                    {favorites.length}
+                  </span>
+                )}
+              </button>
+            </Tooltip>
 
             <button
               type="button"
@@ -2881,8 +2891,9 @@ export default function App() {
             >
               <button
                 type="button"
+                aria-label={t.favoritesLabel}
                 onClick={() => setShowFavorites((prev) => !prev)}
-              className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
                   showFavorites
                   ? 'border-blue-500/80 bg-blue-950/70 text-blue-200'
                   : 'border-blue-500/35 bg-blue-950/30 text-blue-300/80 hover:border-blue-400/60 hover:text-blue-100'
@@ -2895,7 +2906,6 @@ export default function App() {
                       : 'text-blue-400/70'
                   }`}
                 />
-                {lang === 'zh' ? '最愛' : 'Favs'}
                 {favorites.length > 0 && (
                   <span className="rounded bg-blue-400/20 px-1 font-mono text-[10px] text-blue-200">
                     {favorites.length}
@@ -3097,14 +3107,14 @@ export default function App() {
             >
               <button
                 type="button"
+                aria-label={t.circleTitle}
                 onClick={() => {
                   setShowEarTrainer(false)
                   setShowCircleOfFifths(true)
                 }}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/[0.08] bg-[#12151e] px-2 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-cyan-300/40 hover:text-cyan-100 sm:py-1.5 sm:text-[11px]"
+                className="inline-flex shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#12151e] p-1.5 text-zinc-300 transition hover:border-cyan-300/40 hover:text-cyan-100"
               >
-                <Circle className="h-3.5 w-3.5 text-cyan-300" />
-                {lang === 'zh' ? '五度圈' : '5ths'}
+                <Circle className="h-4 w-4 text-cyan-300" />
               </button>
             </Tooltip>
 
@@ -3119,14 +3129,14 @@ export default function App() {
             >
               <button
                 type="button"
+                aria-label={t.earTitle}
                 onClick={() => {
                   setShowCircleOfFifths(false)
                   setShowEarTrainer(true)
                 }}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/[0.08] bg-[#12151e] px-2 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-violet-300/40 hover:text-violet-100 sm:py-1.5 sm:text-[11px]"
+                className="inline-flex shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#12151e] p-1.5 text-zinc-300 transition hover:border-violet-300/40 hover:text-violet-100"
               >
-                <Headphones className="h-3.5 w-3.5 text-violet-300" />
-                {lang === 'zh' ? '練耳' : 'Ear'}
+                <Headphones className="h-4 w-4 text-violet-300" />
               </button>
             </Tooltip>
 
@@ -3144,24 +3154,22 @@ export default function App() {
               >
                 <button
                   type="button"
+                  aria-label={lang === 'zh' ? '獨立節拍器' : 'Standalone Metronome'}
                   onClick={() => {
                     if (isPlaying) stopPlayback()
                     setStandaloneMetronome((v) => !v)
                   }}
                   aria-pressed={standaloneMetronome}
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-medium transition sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                  className={`inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border p-1.5 transition ${
                     standaloneMetronome
                       ? 'border-cyan-400/70 bg-cyan-950/60 text-cyan-200'
                       : 'border-cyan-400/70 bg-cyan-950/60 text-cyan-200 hover:border-cyan-300'
                   }`}
                 >
-                  <Timer
-                    className="h-3.5 w-3.5 text-cyan-300"
-                  />
-                  {lang === 'zh' ? '節拍器' : 'Click'}
+                  <Timer className="h-4 w-4 text-cyan-300" />
                   {standaloneMetronome && (
                     <span
-                      className={`ml-0.5 h-2 w-2 rounded-full transition ${
+                      className={`h-2 w-2 rounded-full transition ${
                         standaloneBeat === 0
                           ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]'
                           : 'bg-emerald-400'
@@ -3245,24 +3253,19 @@ export default function App() {
             >
               <button
                 type="button"
+                aria-label={globalMuted ? (lang === 'zh' ? '已靜音（點擊取消靜音）' : 'Muted (click to unmute)') : (lang === 'zh' ? '全域靜音' : 'Global Mute')}
                 onClick={() => setGlobalMuted((m) => !m)}
                 aria-pressed={globalMuted}
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-medium transition sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                className={`inline-flex shrink-0 items-center justify-center rounded-lg border p-1.5 transition ${
                   globalMuted
                     ? 'border-rose-400/65 bg-rose-950/50 text-rose-200'
                     : 'border-rose-400/65 bg-rose-950/50 text-rose-200 hover:border-rose-300'
                 }`}
               >
                 {globalMuted ? (
-                  <>
-                    <VolumeX className="h-3.5 w-3.5 text-rose-300" />
-                    {lang === 'zh' ? '已靜音' : 'Muted'}
-                  </>
+                  <VolumeX className="h-4 w-4 text-rose-300" />
                 ) : (
-                  <>
-                    <Volume2 className="h-3.5 w-3.5 text-rose-300" />
-                    {lang === 'zh' ? '靜音' : 'Mute'}
-                  </>
+                  <Volume2 className="h-4 w-4 text-rose-300" />
                 )}
               </button>
             </Tooltip>

@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Gauge,
   Hand,
+  HelpCircle,
   Loader2,
   Music2,
   Play,
@@ -36,6 +37,7 @@ import {
   type TuningId,
 } from '../lib/musicTheory'
 import { getGuitarVoicings } from '../lib/voicings'
+import { Tooltip } from './Tooltip'
 import { VerticalChordBox } from './VerticalChordBox'
 
 export interface SavedVideoLoop {
@@ -1933,18 +1935,32 @@ export function YouTubePractice({
 
         {/* Chord Sequence Input */}
         <div>
-          <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
-            <label className="block text-[11px] text-zinc-400">
-              {isZh
-                ? '輸入原曲和弦進行（免網址也可自訂存草稿；用 | 分小節，或 :拍數／. 延拍）：'
-                : 'Enter chords (works without URL; use | for bars, :beats / . hold):'}
-            </label>
-            {detectedKey && (
-              <span className="rounded-md border border-cyan-400/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-cyan-200">
-                {isZh ? '自動偵測調性：' : 'Detected Key: '}
-                {formatDetectedKeyLabel(detectedKey)}
-              </span>
-            )}
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5">
+              {detectedKey && (
+                <span className="rounded-md border border-cyan-400/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-cyan-200">
+                  {isZh ? '自動偵測調性：' : 'Detected Key: '}
+                  {formatDetectedKeyLabel(detectedKey)}
+                </span>
+              )}
+            </div>
+            <Tooltip
+              side="bottom"
+              title={isZh ? '和弦輸入格式說明' : 'Chord Input Syntax'}
+              desc={
+                isZh
+                  ? '免網址也可直接貼整首歌（自動濾歌詞與中英文段落）。用 | 分小節（如 | Cmaj7 | Am7 D7 |）、. 延拍（| Am7 . . D7 |）或 :拍數（G:3 D:1）。'
+                  : 'Paste full songs with lyrics/sections even without a URL. Use | for bars, . for holds (| Am7 . . D7 |), or :beats (G:3 D:1).'
+              }
+            >
+              <button
+                type="button"
+                aria-label={isZh ? '和弦輸入格式說明' : 'Chord input syntax help'}
+                className="inline-flex items-center justify-center rounded-md border border-white/[0.08] bg-[#0b0d12] p-1 text-zinc-400 transition hover:border-amber-400/40 hover:text-amber-200"
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
           </div>
           <textarea
             rows={3}
@@ -1969,11 +1985,6 @@ export function YouTubePractice({
             placeholder="Cmaj7 | Am7 D7 | Em7 . . A7 | Dm7:2 G7:2"
             className="w-full whitespace-pre overflow-x-auto rounded-xl border border-white/[0.1] bg-[#0b0d12] px-2.5 py-2 font-mono text-xs leading-snug text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
           />
-          <p className="mt-1 text-[10px] text-zinc-500">
-            {isZh
-              ? '範例：| Cmaj7 | Am7 D7 |（同小節 2 個和弦各 2 拍）、| Am7 . . D7 |（3 拍 + 1 拍）、或 G:3 D:1'
-              : 'Examples: | Cmaj7 | Am7 D7 | (2 chords share 1 bar), | Am7 . . D7 | (3+1 beats), or G:3 D:1'}
-          </p>
         </div>
 
         {/* Multi-Select & Drag-to-Progression Toolbar */}
@@ -1981,36 +1992,53 @@ export function YouTubePractice({
           <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-white/[0.08] bg-[#0b0d12] px-2.5 py-1.5 text-[11px]">
             <div className="flex flex-wrap items-center gap-1.5">
               {selectedOrderedChords.length > 0 ? (
-                <span
-                  draggable
-                  onDragStart={(e) =>
-                    setChordDragData(e, {
-                      symbol: selectedOrderedChords[0].symbol,
-                      beats: Math.max(1, Math.min(12, Math.round(selectedOrderedChords[0].beats))),
-                      batch: selectedOrderedChords.map((c) => ({
-                        symbol: c.symbol,
-                        beats: Math.max(1, Math.min(12, Math.round(c.beats))),
-                        ...(c.section ? { section: c.section } : {}),
-                      })),
-                    })
-                  }
-                  className="inline-flex cursor-grab items-center gap-1 rounded-md border border-cyan-400/50 bg-cyan-500/15 px-2 py-0.5 font-semibold text-cyan-200 active:cursor-grabbing"
-                  title={
+                <Tooltip
+                  side="top"
+                  title={isZh ? '拖曳已選和弦' : 'Drag Selected Chords'}
+                  desc={
                     isZh
-                      ? '可直接按住此標籤或任一已選和弦拖進下方草稿條'
-                      : 'Drag this pill or any selected chord into the progression bar'
+                      ? '直接按住此標籤或任一已選和弦，拖拉到下方進行草稿條即可批次插入。'
+                      : 'Drag this pill or any selected chord directly into the progression bar.'
                   }
                 >
-                  {isZh
-                    ? `已選 ${selectedOrderedChords.length} 個和弦（可拖入草稿條）`
-                    : `${selectedOrderedChords.length} selected (drag to bar)`}
-                </span>
+                  <span
+                    draggable
+                    onDragStart={(e) =>
+                      setChordDragData(e, {
+                        symbol: selectedOrderedChords[0].symbol,
+                        beats: Math.max(1, Math.min(12, Math.round(selectedOrderedChords[0].beats))),
+                        batch: selectedOrderedChords.map((c) => ({
+                          symbol: c.symbol,
+                          beats: Math.max(1, Math.min(12, Math.round(c.beats))),
+                          ...(c.section ? { section: c.section } : {}),
+                        })),
+                      })
+                    }
+                    className="inline-flex cursor-grab items-center gap-1 rounded-md border border-cyan-400/50 bg-cyan-500/15 px-2 py-0.5 font-semibold text-cyan-200 active:cursor-grabbing"
+                  >
+                    {isZh
+                      ? `已選 ${selectedOrderedChords.length}`
+                      : `${selectedOrderedChords.length} selected`}
+                  </span>
+                </Tooltip>
               ) : (
-                <span className="text-zinc-400">
-                  {isZh
-                    ? '點和弦單選｜Shift 連選範圍｜Cmd/Ctrl 跳選多顆｜點段落名全選段落｜可直接拖入下方草稿條'
-                    : 'Click to select · Shift range · Cmd/Ctrl multi-select · Click section · Drag to bar'}
-                </span>
+                <Tooltip
+                  side="top"
+                  title={isZh ? '多選與拖拉操作說明' : 'Multi-Select & Drag Tips'}
+                  desc={
+                    isZh
+                      ? '點和弦單選｜Shift 連選範圍｜Cmd/Ctrl 跳選多顆｜點段落名全選整段｜按住任一已選和弦即可拖入下方草稿條。'
+                      : 'Click to select · Shift for range · Cmd/Ctrl to toggle · Click section header to select all · Drag into progression bar.'
+                  }
+                >
+                  <button
+                    type="button"
+                    aria-label={isZh ? '多選與拖拉操作說明' : 'Multi-select help'}
+                    className="inline-flex items-center justify-center rounded-md border border-white/[0.08] bg-white/[0.03] p-1 text-zinc-400 transition hover:border-cyan-400/40 hover:text-cyan-200"
+                  >
+                    <HelpCircle className="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
               )}
             </div>
 

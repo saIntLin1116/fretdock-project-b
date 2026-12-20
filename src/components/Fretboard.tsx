@@ -21,6 +21,7 @@ import {
 import { TRANSLATIONS, type Lang } from '../i18n'
 import type { InteractiveNoteHandle } from '../lib/audio'
 import { setChordDragData } from '../lib/dnd'
+import { Tooltip } from './Tooltip'
 import { VerticalChordBox } from './VerticalChordBox'
 import {
   GUITAR_TUNINGS,
@@ -1488,32 +1489,53 @@ export function Fretboard({
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={onToggleFavorite}
+            <Tooltip
+              side="top"
               title={isFavorited ? t.favRemove : t.favAdd}
-              className={`inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2 py-1.5 text-xs font-medium transition hover:border-white/20 hover:bg-white/[0.08] ${
-                isFavorited ? 'text-amber-300' : 'text-amber-300/90 hover:text-amber-200'
-              }`}
+              desc={
+                lang === 'zh'
+                  ? isFavorited
+                    ? '將此和弦與把位指型從最愛書籤中移除。'
+                    : '將目前的和弦與把位指型收藏到最愛，方便隨時叫出或跨裝置同步。'
+                  : isFavorited
+                    ? 'Remove this chord voicing from Favorites.'
+                    : 'Save the current chord and voicing shape to Favorites.'
+              }
             >
-              <Star
-                className={`h-3.5 w-3.5 ${
-                  isFavorited ? 'fill-amber-400 text-amber-400' : 'text-amber-300'
+              <button
+                type="button"
+                aria-label={isFavorited ? t.favRemove : t.favAdd}
+                onClick={onToggleFavorite}
+                className={`inline-flex items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.04] p-1.5 transition hover:border-white/20 hover:bg-white/[0.08] ${
+                  isFavorited ? 'text-amber-300' : 'text-amber-300/90 hover:text-amber-200'
                 }`}
-              />
-              <span className="hidden md:inline">
-                {isFavorited ? t.favRemove : t.favAdd}
-              </span>
-            </button>
+              >
+                <Star
+                  className={`h-4 w-4 ${
+                    isFavorited ? 'fill-amber-400 text-amber-400' : 'text-amber-300'
+                  }`}
+                />
+              </button>
+            </Tooltip>
 
-            <button
-              type="button"
-              onClick={() => onAddChord(soundingChordSymbol)}
-              className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-emerald-300 transition hover:border-white/20 hover:bg-white/[0.08] hover:text-emerald-200"
+            <Tooltip
+              side="top"
+              title={t.addToProg}
+              desc={
+                lang === 'zh'
+                  ? '將目前的和弦與指型加入下方進行草稿條。'
+                  : 'Add the current chord and voicing to the progression bar below.'
+              }
             >
-              <Plus className="h-3.5 w-3.5" />
-              {t.addToProg}
-            </button>
+              <button
+                type="button"
+                aria-label={t.addToProg}
+                onClick={() => onAddChord(soundingChordSymbol)}
+                className="inline-flex items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.04] p-1.5 text-emerald-300 transition hover:border-white/20 hover:bg-white/[0.08] hover:text-emerald-200"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </Tooltip>
 
             <button
               type="button"
