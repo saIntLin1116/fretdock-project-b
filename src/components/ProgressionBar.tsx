@@ -34,6 +34,7 @@ import {
   getChordDragData,
   getSlotDragIndex,
   setSlotDragData,
+  type DragChordItem,
 } from '../lib/dnd'
 import type {
   PositionLockPreset,
@@ -162,6 +163,7 @@ interface ProgressionBarProps {
     insertAtIndex?: number,
     customFrets?: (number | null)[],
   ) => void
+  onDropChordsBatch?: (items: DragChordItem[], insertAtIndex?: number) => void
   onReorderSlots: (fromIndex: number, insertAtIndex: number) => void
   onOpenAiCoach?: () => void
 }
@@ -227,6 +229,7 @@ export function ProgressionBar({
   onShare,
   onPrintChordSheet,
   onDropChord,
+  onDropChordsBatch,
   onReorderSlots,
   onOpenAiCoach,
 }: ProgressionBarProps) {
@@ -267,7 +270,20 @@ export function ProgressionBar({
 
     const chord = getChordDragData(e)
     if (chord) {
-      onDropChord(chord.symbol, chord.roman, undefined, chord.customFrets)
+      if (chord.batch && chord.batch.length > 0 && onDropChordsBatch) {
+        onDropChordsBatch(chord.batch)
+      } else if (chord.beats !== undefined && onDropChordsBatch) {
+        onDropChordsBatch([
+          {
+            symbol: chord.symbol,
+            roman: chord.roman,
+            beats: chord.beats,
+            customFrets: chord.customFrets,
+          },
+        ])
+      } else {
+        onDropChord(chord.symbol, chord.roman, undefined, chord.customFrets)
+      }
       return
     }
     const fromIdx = getSlotDragIndex(e)
@@ -307,7 +323,23 @@ export function ProgressionBar({
 
     const chord = getChordDragData(e)
     if (chord) {
-      onDropChord(chord.symbol, chord.roman, insertAt, chord.customFrets)
+      if (chord.batch && chord.batch.length > 0 && onDropChordsBatch) {
+        onDropChordsBatch(chord.batch, insertAt)
+      } else if (chord.beats !== undefined && onDropChordsBatch) {
+        onDropChordsBatch(
+          [
+            {
+              symbol: chord.symbol,
+              roman: chord.roman,
+              beats: chord.beats,
+              customFrets: chord.customFrets,
+            },
+          ],
+          insertAt,
+        )
+      } else {
+        onDropChord(chord.symbol, chord.roman, insertAt, chord.customFrets)
+      }
       return
     }
 

@@ -1,10 +1,16 @@
 export const DND_CHORD_MIME = 'application/x-fretcraft-chord'
 export const DND_SLOT_MIME = 'application/x-fretcraft-slot-index'
 
-export interface DragChordPayload {
+export interface DragChordItem {
   symbol: string
   roman?: string
+  beats?: number
   customFrets?: (number | null)[]
+}
+
+export interface DragChordPayload extends DragChordItem {
+  /** Optional multi-chord batch when dragging multiple selected chords at once */
+  batch?: DragChordItem[]
 }
 
 export function setChordDragData(

@@ -11,6 +11,7 @@ import {
   Loader2,
   Music2,
   Play,
+  Plus,
   Radio,
   Repeat,
   RotateCcw,
@@ -24,6 +25,7 @@ import {
 import type { Lang } from '../i18n'
 import { audioEngine } from '../lib/audio'
 import { detectBpmFromTabAudio } from '../lib/bpmDetector'
+import { setChordDragData } from '../lib/dnd'
 import {
   GUITAR_TUNINGS,
   detectKeyFromChords,
@@ -65,6 +67,7 @@ interface YouTubePracticeProps {
   studioPlayingIndex?: number | null
   studioPlayingSymbol?: string | null
   onImportToStudio: (chords: ImportedStudioChord[], bpm: number, autoPlay?: boolean) => void
+  onAppendChordsToStudio?: (chords: ImportedStudioChord[]) => void
   onSaveChordDraft?: (
     name: string,
     chords: ImportedStudioChord[],
@@ -602,6 +605,7 @@ export function YouTubePractice({
   studioPlayingIndex = null,
   studioPlayingSymbol = null,
   onImportToStudio,
+  onAppendChordsToStudio,
   onSaveChordDraft,
   onToggleStudioPlay,
   onAuditionChord,
@@ -648,6 +652,8 @@ export function YouTubePractice({
   const [detectNotice, setDetectNotice] = useState<string | null>(null)
   const detectAbortRef = useRef<AbortController | null>(null)
   const [selectedChordIdx, setSelectedChordIdx] = useState<number>(0)
+  const [selectedChordIndices, setSelectedChordIndices] = useState<number[]>([])
+  const [anchorChordIdx, setAnchorChordIdx] = useState<number | null>(null)
   const [previewVoicingIdx, setPreviewVoicingIdx] = useState<number>(0)
   const [previewDrop2, setPreviewDrop2] = useState<boolean>(false)
   const [videoTitle, setVideoTitle] = useState<string>(
@@ -668,6 +674,76 @@ export function YouTubePractice({
     () => parseChordTimeline(chordsText, metroBeatsPerBar === 3 ? 3 : 4),
     [chordsText, metroBeatsPerBar],
   )
+
+  useEffect(() => {
+    setSelectedChordIndices((prev) => {
+      const valid = prev.filter((i) => i >= 0 && i < parsedChords.length)
+      return valid.length === prev.length ? prev : valid
+    })
+  }, [parsedChords.length])
+
+  const selectedOrderedChords = useMemo(() => {
+    const sorted = [...new Set(selectedChordIndices)]
+      .filter((i) => i >= 0 && i < parsedChords.length)
+      .sort((a, b) => a - b)
+    return sorted.map((i) => parsedChords[i])
+  }, [selectedChordIndices, parsedChords])
+
+  const handleSelectParsedChord = (
+    globalIdx: number,
+    symbol: string,
+    opts: { shiftKey: boolean; metaOrCtrlKey: boolean },
+  ) => {
+    setSelectedChordIdx(globalIdx)
+    setPreviewVoicingIdx(0)
+    onAuditionChord(symbol)
+
+    if (opts.shiftKey) {
+      const anchor = anchorChordIdx ?? selectedChordIndices[0] ?? globalIdx
+      const start = Math.min(anchor, globalIdx)
+      const end = Math.max(anchor, globalIdx)
+      const range: number[] = []
+      for (let i = start; i <= end; i++) range.push(i)
+      setSelectedChordIndices(range)
+      return
+    }
+
+    if (opts.metaOrCtrlKey) {
+      setAnchorChordIdx(globalIdx)
+      setSelectedChordIndices((prev) =>
+        prev.includes(globalIdx)
+          ? prev.filter((i) => i !== globalIdx)
+          : [...prev, globalIdx].sort((a, b) => a - b),
+      )
+      return
+    }
+
+    setAnchorChordIdx(globalIdx)
+    setSelectedChordIndices([globalIdx])
+  }
+
+  const handleSelectSection = (
+    sectionIndices: number[],
+    metaOrCtrlKey: boolean,
+  ) => {
+    if (sectionIndices.length === 0) return
+    setAnchorChordIdx(sectionIndices[0])
+    setSelectedChordIdx(sectionIndices[0])
+    if (metaOrCtrlKey) {
+      setSelectedChordIndices((prev) => {
+        const set = new Set(prev)
+        const allIn = sectionIndices.every((i) => set.has(i))
+        if (allIn) {
+          sectionIndices.forEach((i) => set.delete(i))
+        } else {
+          sectionIndices.forEach((i) => set.add(i))
+        }
+        return [...set].sort((a, b) => a - b)
+      })
+    } else {
+      setSelectedChordIndices(sectionIndices)
+    }
+  }
 
   const detectedKey = useMemo(
     () => detectKeyFromChords(parsedChords.map((c) => c.symbol)),
@@ -1899,16 +1975,136 @@ export function YouTubePractice({
           </p>
         </div>
 
+        {/* Multi-Select & Drag-to-Progression Toolbar */}
+        {parsedBars.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-white/[0.08] bg-[#0b0d12] px-2.5 py-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedOrderedChords.length > 0 ? (
+                <span
+                  draggable
+                  onDragStart={(e) =>
+                    setChordDragData(e, {
+                      symbol: selectedOrderedChords[0].symbol,
+                      beats: Math.max(1, Math.min(12, Math.round(selectedOrderedChords[0].beats))),
+                      batch: selectedOrderedChords.map((c) => ({
+                        symbol: c.symbol,
+                        beats: Math.max(1, Math.min(12, Math.round(c.beats))),
+                      })),
+                    })
+                  }
+                  className="inline-flex cursor-grab items-center gap-1 rounded-md border border-cyan-400/50 bg-cyan-500/15 px-2 py-0.5 font-semibold text-cyan-200 active:cursor-grabbing"
+                  title={
+                    isZh
+                      ? '可直接按住此標籤或任一已選和弦拖進下方草稿條'
+                      : 'Drag this pill or any selected chord into the progression bar'
+                  }
+                >
+                  {isZh
+                    ? `已選 ${selectedOrderedChords.length} 個和弦（可拖入草稿條）`
+                    : `${selectedOrderedChords.length} selected (drag to bar)`}
+                </span>
+              ) : (
+                <span className="text-zinc-400">
+                  {isZh
+                    ? '點和弦單選｜Shift 連選範圍｜Cmd/Ctrl 跳選多顆｜點段落名全選段落｜可直接拖入下方草稿條'
+                    : 'Click to select · Shift range · Cmd/Ctrl multi-select · Click section · Drag to bar'}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              {selectedOrderedChords.length > 0 && onAppendChordsToStudio && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAppendChordsToStudio(
+                      selectedOrderedChords.map((c) => ({
+                        symbol: c.symbol,
+                        beats: c.beats,
+                      })),
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-400/45 bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+                >
+                  <Plus className="h-3 w-3" />
+                  {isZh ? '加入草稿條' : 'Append'}
+                </button>
+              )}
+              {selectedOrderedChords.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onImportToStudio(
+                      selectedOrderedChords.map((c) => ({
+                        symbol: c.symbol,
+                        beats: c.beats,
+                      })),
+                      songBpm,
+                      false,
+                    )
+                  }
+                  className="rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                >
+                  {isZh ? '取代草稿條' : 'Replace Bar'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedChordIndices(parsedChords.map((_, i) => i))
+                }
+                className="rounded-md border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-zinc-300 transition hover:border-white/20 hover:text-white"
+              >
+                {isZh ? '全選' : 'All'}
+              </button>
+              {selectedOrderedChords.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedChordIndices([])
+                    setAnchorChordIdx(null)
+                  }}
+                  className="rounded-md border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-zinc-400 transition hover:text-zinc-200"
+                >
+                  {isZh ? '取消' : 'Clear'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Compact Section-Grouped Chord Chart Grid (syncs with both A-B loop & bottom ProgressionBar) */}
         {parsedBars.length > 0 && (
           <div className="max-h-[300px] space-y-2.5 overflow-y-auto pr-0.5">
-            {parsedSections.map((group, secIdx) => (
+            {parsedSections.map((group, secIdx) => {
+              const sectionIndices = group.bars.flatMap((b) =>
+                b.items.map((it) => it.globalIdx),
+              )
+              const allSectionSelected =
+                sectionIndices.length > 0 &&
+                sectionIndices.every((i) => selectedChordIndices.includes(i))
+              return (
               <div key={`${group.section ?? 'all'}-${secIdx}`} className="space-y-1.5">
                 {group.section && (
                   <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center rounded-md border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-bold text-amber-200">
+                    <button
+                      type="button"
+                      onClick={(e) =>
+                        handleSelectSection(sectionIndices, e.metaKey || e.ctrlKey)
+                      }
+                      title={
+                        isZh
+                          ? '點擊全選此段落和弦（Cmd/Ctrl 可累加其他段落）'
+                          : 'Click to select all chords in this section'
+                      }
+                      className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10.5px] font-bold transition ${
+                        allSectionSelected
+                          ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-100'
+                          : 'border-amber-400/35 bg-amber-500/15 text-amber-200 hover:border-amber-300/60'
+                      }`}
+                    >
                       {group.section}
-                    </span>
+                    </button>
                     <div className="h-px flex-1 bg-white/[0.08]" />
                     <span className="font-mono text-[10px] text-zinc-500">
                       {group.bars.length} {isZh ? '小節' : 'bars'}
@@ -1938,24 +2134,52 @@ export function YouTubePractice({
                         <div className="flex items-stretch gap-0.5">
                           {items.map(({ event, globalIdx }) => {
                             const isLiveActive = globalIdx === effectiveActiveChordIdx
-                            const isSelected =
+                            const isMultiSelected = selectedChordIndices.includes(globalIdx)
+                            const isPreviewFocused =
                               effectiveActiveChordIdx < 0 && globalIdx === previewChordIdx
                             return (
                               <button
                                 key={`${event.symbol}-${globalIdx}`}
                                 type="button"
-                                style={{ flexGrow: Math.max(1, event.beats) }}
-                                onClick={() => {
-                                  setSelectedChordIdx(globalIdx)
-                                  setPreviewVoicingIdx(0)
-                                  onAuditionChord(event.symbol)
+                                draggable
+                                onDragStart={(e) => {
+                                  const dragItems =
+                                    isMultiSelected && selectedOrderedChords.length > 1
+                                      ? selectedOrderedChords
+                                      : [event]
+                                  setChordDragData(e, {
+                                    symbol: dragItems[0].symbol,
+                                    beats: Math.max(
+                                      1,
+                                      Math.min(12, Math.round(dragItems[0].beats)),
+                                    ),
+                                    batch: dragItems.map((c) => ({
+                                      symbol: c.symbol,
+                                      beats: Math.max(
+                                        1,
+                                        Math.min(12, Math.round(c.beats)),
+                                      ),
+                                    })),
+                                  })
                                 }}
-                                className={`flex min-w-0 flex-1 flex-col items-center justify-center rounded border px-1 py-1 font-mono text-[11px] font-bold leading-tight transition ${
+                                onMouseDown={(e) => {
+                                  if (e.shiftKey) e.preventDefault()
+                                }}
+                                style={{ flexGrow: Math.max(1, event.beats) }}
+                                onClick={(e) =>
+                                  handleSelectParsedChord(globalIdx, event.symbol, {
+                                    shiftKey: e.shiftKey,
+                                    metaOrCtrlKey: e.metaKey || e.ctrlKey,
+                                  })
+                                }
+                                className={`flex min-w-0 flex-1 cursor-grab flex-col items-center justify-center rounded border px-1 py-1 font-mono text-[11px] font-bold leading-tight transition active:cursor-grabbing ${
                                   isLiveActive
                                     ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
-                                    : isSelected
-                                      ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
-                                      : 'border-white/[0.06] bg-[#12151e] text-zinc-200 hover:border-amber-400/50 hover:text-amber-200'
+                                    : isMultiSelected
+                                      ? 'border-cyan-400/80 bg-cyan-500/20 text-cyan-100 shadow-[0_0_10px_-4px_rgba(34,211,238,0.8)]'
+                                      : isPreviewFocused
+                                        ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
+                                        : 'border-white/[0.06] bg-[#12151e] text-zinc-200 hover:border-amber-400/50 hover:text-amber-200'
                                 }`}
                               >
                                 <span className="w-full truncate text-center">
@@ -1975,7 +2199,8 @@ export function YouTubePractice({
                   })}
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
 

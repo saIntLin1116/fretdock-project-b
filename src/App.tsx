@@ -1691,6 +1691,59 @@ export default function App() {
     }
   }
 
+  const handleAddChordsBatchToProgression = (
+    items: {
+      symbol: string
+      roman?: string
+      beats?: number
+      customFrets?: (number | null)[]
+    }[],
+    insertAtIndex?: number,
+  ) => {
+    if (items.length === 0) return
+    setShowProgression(true)
+    const now = Date.now()
+    const keyDiatonic = getDiatonicChords(rootKey, mode, complexity)
+    setProgression((prev) => {
+      const available = Math.max(0, MAX_SLOTS - prev.length)
+      if (available === 0) return prev
+      const newSlots: ProgressionSlot[] = items.slice(0, available).map((item, i) => {
+        const itemRoot = getChordInfo(item.symbol).root
+        const matched = keyDiatonic.find(
+          (dc) =>
+            dc.symbol === item.symbol ||
+            (dc.root === itemRoot &&
+              getChordInfo(dc.symbol).quality ===
+                getChordInfo(item.symbol).quality),
+        )
+        return {
+          id: `${now}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          symbol: item.symbol,
+          roman: item.roman ?? matched?.roman,
+          beats:
+            item.beats !== undefined
+              ? Math.max(1, Math.min(12, Math.round(item.beats)))
+              : getDefaultBeatsForTimeSig(timeSignature),
+          voicingFilter: 'all',
+          voicingIndex: 0,
+          positionLock: 'free',
+          stringSetFilter: 'all',
+          ...(item.customFrets ? { customFrets: [...item.customFrets] } : {}),
+        }
+      })
+      if (
+        insertAtIndex !== undefined &&
+        insertAtIndex >= 0 &&
+        insertAtIndex <= prev.length
+      ) {
+        const next = [...prev]
+        next.splice(insertAtIndex, 0, ...newSlots)
+        return next
+      }
+      return [...prev, ...newSlots]
+    })
+  }
+
   const handleReorderProgression = (fromIndex: number, insertAtIndex: number) => {
     stopPlayback()
     setProgression((prev) => {
@@ -2877,6 +2930,9 @@ export default function App() {
               onAuditionChord={(sym) =>
                 void audioEngine.strumChord(getSoundingMidiNotes(sym, 0))
               }
+              onAppendChordsToStudio={(chords) =>
+                handleAddChordsBatchToProgression(chords)
+              }
               onImportToStudio={(chords, importedBpm, autoPlay = false) => {
                 stopPlayback()
                 setBpm(importedBpm)
@@ -3289,6 +3345,7 @@ export default function App() {
               onShare={handleShare}
               onPrintChordSheet={handlePrintChordSheet}
               onDropChord={handleAddToProgression}
+              onDropChordsBatch={handleAddChordsBatchToProgression}
               onReorderSlots={handleReorderProgression}
               onOpenAiCoach={() => setShowAiCoach(true)}
             />
