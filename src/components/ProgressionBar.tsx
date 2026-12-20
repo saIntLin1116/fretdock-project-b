@@ -363,7 +363,7 @@ export function ProgressionBar({
           <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
             {t.progTitle}
           </span>
-          <span className="font-mono text-[11px] text-zinc-500">({slots.length}/16)</span>
+          <span className="font-mono text-[11px] text-zinc-500">({slots.length}/64)</span>
           <div className="inline-flex items-center rounded-lg border border-white/[0.08] bg-[#0b0d12] p-0.5 text-[11px]">
             {(['A', 'B'] as const).map((section) => (
               <button
@@ -883,7 +883,7 @@ export function ProgressionBar({
           {t.progEmptyHint}
         </div>
       ) : (
-        <div className="mt-2 landscape-short:mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8 landscape-short:gap-1.5">
+        <div className="mt-2 max-h-[220px] overflow-y-auto pr-0.5 landscape-short:mt-1.5 grid grid-cols-3 gap-1.5 sm:grid-cols-6 lg:grid-cols-10 xl:grid-cols-12 landscape-short:gap-1">
           {slots.map((slot, idx) => {
             const isPlayingThis = playingIndex === idx
             const isSelected = selectedSlotIds.includes(slot.id)
@@ -927,7 +927,7 @@ export function ProgressionBar({
                     metaOrCtrlKey: e.metaKey || e.ctrlKey,
                   })
                 }
-                className={`group relative flex cursor-grab flex-col justify-between rounded-lg border px-2 py-1.5 select-none transition active:cursor-grabbing ${
+                className={`group relative flex cursor-grab flex-col justify-between rounded-md border px-1.5 py-1 select-none transition active:cursor-grabbing ${
                   isBeingDragged ? 'opacity-35' : ''
                 } ${
                   isPlayingThis
@@ -946,16 +946,16 @@ export function ProgressionBar({
                 )}
 
                 {/* Top Row: Grip + Chord Name + Delete (always visible on touch devices) */}
-                <div className="flex items-start gap-1">
-                  <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400 [@media(hover:none)]:hidden" />
+                <div className="flex items-start gap-0.5">
+                  <GripVertical className="mt-0.5 h-3 w-3 shrink-0 text-zinc-600 group-hover:text-zinc-400 [@media(hover:none)]:hidden" />
                   <button
                     type="button"
                     className="flex min-w-0 flex-1 flex-col items-start text-left select-none"
                   >
-                    <span className="truncate font-mono text-[10px] text-zinc-500">
+                    <span className="w-full truncate font-mono text-[9px] leading-tight text-zinc-500">
                       #{idx + 1} {slot.roman ? `· ${slot.roman}` : ''}
                     </span>
-                    <span className="truncate font-mono text-sm font-bold text-zinc-100">
+                    <span className="w-full truncate font-mono text-xs font-bold leading-snug text-zinc-100">
                       {slot.symbol}
                     </span>
                   </button>
@@ -967,14 +967,14 @@ export function ProgressionBar({
                       onRemoveSlot(slot.id)
                     }}
                     aria-label="Remove chord"
-                    className="rounded p-1 text-zinc-400 opacity-85 transition hover:bg-white/10 hover:text-rose-300 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
+                    className="rounded p-0.5 text-zinc-400 opacity-85 transition hover:bg-white/10 hover:text-rose-300 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
                   >
-                    <X className="h-3.5 w-3.5" />
+                    <X className="h-3 w-3" />
                   </button>
                 </div>
 
                 {/* Bottom Row: Beats + Voicing Type + Voicing Position Switcher */}
-                <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-white/[0.06] pt-1 font-mono text-[10px]">
+                <div className="mt-1 flex items-center justify-between gap-0.5 border-t border-white/[0.06] pt-0.5 font-mono text-[9.5px]">
                   {/* Beats pill (click to cycle 1 -> 2 -> 4 -> 8) */}
                   <button
                     type="button"
@@ -982,7 +982,7 @@ export function ProgressionBar({
                       e.stopPropagation()
                       cycleBeats(slot)
                     }}
-                    className="rounded bg-white/[0.06] px-1.5 py-0.5 font-semibold text-amber-300 transition hover:bg-amber-500/25"
+                    className="rounded bg-white/[0.06] px-1 py-0.5 font-semibold text-amber-300 transition hover:bg-amber-500/25"
                     title={`Click to change beats (${beatOptions.join(' / ')})`}
                   >
                     {beats}
@@ -990,7 +990,7 @@ export function ProgressionBar({
                   </button>
 
                   {/* Voicing Filter + Position Stepper */}
-                  <div className="inline-flex items-center gap-0.5">
+                  <div className="inline-flex items-center gap-0">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1016,9 +1016,9 @@ export function ProgressionBar({
                       className="rounded p-0.5 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
                       aria-label="Previous slot voicing"
                     >
-                      <ChevronLeft className="h-3 w-3" />
+                      <ChevronLeft className="h-2.5 w-2.5" />
                     </button>
-                    <span className="min-w-[14px] text-center text-zinc-300">
+                    <span className="min-w-[11px] text-center text-zinc-300">
                       {vNum}
                     </span>
                     <button
@@ -1030,7 +1030,7 @@ export function ProgressionBar({
                       className="rounded p-0.5 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
                       aria-label="Next slot voicing"
                     >
-                      <ChevronRight className="h-3 w-3" />
+                      <ChevronRight className="h-2.5 w-2.5" />
                     </button>
                   </div>
                 </div>

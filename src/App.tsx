@@ -130,7 +130,7 @@ import type { User } from 'firebase/auth'
 const FLAT_ROOTS = new Set<RootKey>(['F', 'Bb', 'Eb', 'Ab', 'Db'])
 const STORAGE_KEY_A = 'fretcraft_progression_v1'
 const STORAGE_KEY_B = 'fretcraft_progression_b_v1'
-const MAX_SLOTS = 16
+const MAX_SLOTS = 64
 const CHROME_EXTENSION_URL =
   'https://chromewebstore.google.com/detail/ndelckfgmomdfgaplfjkeecfdpiflged'
 const IS_CHROME_EXTENSION =

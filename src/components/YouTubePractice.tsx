@@ -271,6 +271,47 @@ interface ParsedChordEvent {
   barNumber: number
   startBeat: number
   endBeat: number
+  section?: string
+}
+
+const SECTION_LABEL_RE =
+  /^(?:前奏|主歌|導歌|預副歌|副歌|橋段|間奏|尾奏|結尾|反覆|過門|獨奏|intro|verse|pre[\s-]?chorus|chorus|bridge|interlude|solo|instrumental|outro|ending|tag|hook|coda|refrain|turnaround|vamp)(?:\s*[0-9A-Za-z一二三四五六七八九十]+)?$/i
+
+function extractSectionHeader(line: string): {
+  section: string
+  rest: string
+} | null {
+  const trimmed = line.trim()
+  if (!trimmed) return null
+
+  // Bracketed section header: [Verse 1] or [副歌] | D | A |
+  const bracketMatch = trimmed.match(/^\[([^\]]{1,24})\]\s*[:：]?\s*(.*)$/)
+  if (bracketMatch) {
+    const label = bracketMatch[1].trim()
+    if (
+      SECTION_LABEL_RE.test(label) ||
+      /^[A-D][0-9]?$/i.test(label) ||
+      /^section\s*[A-D0-9]+$/i.test(label)
+    ) {
+      return { section: label, rest: bracketMatch[2].trim() }
+    }
+  }
+
+  // Colon-delimited header (standalone or inline): 導歌： / 結尾： | D | G | / Chorus: | D |
+  const colonMatch = trimmed.match(/^([^|:：]{1,20})\s*[:：]\s*(.*)$/)
+  if (colonMatch) {
+    const label = colonMatch[1].trim()
+    if (SECTION_LABEL_RE.test(label)) {
+      return { section: label, rest: colonMatch[2].trim() }
+    }
+  }
+
+  // Standalone section label without colon: 副歌 / Bridge / Verse 2
+  if (SECTION_LABEL_RE.test(trimmed)) {
+    return { section: trimmed, rest: '' }
+  }
+
+  return null
 }
 
 function sanitizeChordSheetChars(text: string): string {
@@ -387,11 +428,12 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
   const lines = sanitizeChordSheetChars(text)
     .split(/\r?\n/)
     .filter((line) => !/^\s*\[FretDock\]/i.test(line))
-    .map((line) => line.replace(/\[[^\]]+\]/g, ' ').trim())
+    .map((line) => line.trim())
     .filter((line) => line.length > 0)
   if (lines.length === 0) return []
 
-  const rawItems: { symbol: string; beats: number }[] = []
+  const rawItems: { symbol: string; beats: number; section?: string }[] = []
+  let currentSection: string | undefined = undefined
 
   const tryResolveChordSymbol = (rawSym: string): string | null => {
     const base = normalizeChordCase(rawSym)
@@ -443,7 +485,16 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
       .split(/[\s,]+/)
       .filter(Boolean)
 
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    const secHeader = extractSectionHeader(rawLine)
+    let line = rawLine
+    if (secHeader) {
+      currentSection = secHeader.section
+      line = secHeader.rest
+      if (!line) continue
+    }
+    line = line.replace(/\[[^\]]+\]/g, ' ').trim()
+    if (!line) continue
     if (line.includes('|')) {
       const bars = line
         .split('|')
@@ -461,6 +512,7 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
               rawItems.push({
                 symbol: parsed.symbol,
                 beats: parsed.explicitBeats ?? safeBarBeats / Math.max(1, tokens.length),
+                section: currentSection,
               })
             }
           }
@@ -479,7 +531,11 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
           const unitBeats = safeBarBeats / validEntries.length
           for (const entry of validEntries) {
             if (entry.kind === 'chord') {
-              rawItems.push({ symbol: entry.symbol, beats: unitBeats })
+              rawItems.push({
+                symbol: entry.symbol,
+                beats: unitBeats,
+                section: currentSection,
+              })
             } else if (rawItems.length > 0) {
               rawItems[rawItems.length - 1].beats += unitBeats
             }
@@ -509,6 +565,7 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
           rawItems.push({
             symbol: item.parsed.symbol,
             beats: item.parsed.explicitBeats ?? safeBarBeats,
+            section: currentSection,
           })
         }
       }
@@ -525,6 +582,7 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
       barNumber,
       startBeat: cursor,
       endBeat: cursor + rounded,
+      ...(item.section ? { section: item.section } : {}),
     }
     cursor += rounded
     return ev
@@ -1201,6 +1259,7 @@ export function YouTubePractice({
   }
 
   const [showChordDiagram, setShowChordDiagram] = useState(true)
+  const [diagramOrientation, setDiagramOrientation] = useState<'vertical' | 'horizontal'>('vertical')
   const [showVideoPanel, setShowVideoPanel] = useState(true)
 
   const parsedBars = useMemo(() => {
@@ -1212,8 +1271,33 @@ export function YouTubePractice({
     })
     return Array.from(groups.entries())
       .sort((a, b) => a[0] - b[0])
-      .map(([barNumber, items]) => ({ barNumber, items }))
+      .map(([barNumber, items]) => ({
+        barNumber,
+        section: items[0]?.event.section,
+        items,
+      }))
   }, [parsedChords])
+
+  const parsedSections = useMemo(() => {
+    const hasAnySection = parsedBars.some((b) => Boolean(b.section))
+    if (!hasAnySection) {
+      return [{ section: undefined as string | undefined, bars: parsedBars }]
+    }
+    const groups: {
+      section: string
+      bars: typeof parsedBars
+    }[] = []
+    for (const bar of parsedBars) {
+      const label = bar.section ?? (isZh ? '主歌 / 前段' : 'Section 1')
+      const prev = groups[groups.length - 1]
+      if (prev && prev.section === label) {
+        prev.bars.push(bar)
+      } else {
+        groups.push({ section: label, bars: [bar] })
+      }
+    }
+    return groups
+  }, [parsedBars, isZh])
 
   // Active synced chord index inside A-B loop (weighted by per-chord beat durations)
   const activeChordIdx = useMemo(() => {
@@ -1786,7 +1870,8 @@ export function YouTubePractice({
             )}
           </div>
           <textarea
-            rows={2}
+            rows={3}
+            wrap="off"
             value={chordsText}
             onChange={(e) => {
               const el = e.target
@@ -1805,7 +1890,7 @@ export function YouTubePractice({
               }
             }}
             placeholder="Cmaj7 | Am7 D7 | Em7 . . A7 | Dm7:2 G7:2"
-            className="w-full rounded-xl border border-white/[0.1] bg-[#0b0d12] p-2.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
+            className="w-full whitespace-pre overflow-x-auto rounded-xl border border-white/[0.1] bg-[#0b0d12] px-2.5 py-2 font-mono text-xs leading-snug text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
           />
           <p className="mt-1 text-[10px] text-zinc-500">
             {isZh
@@ -1814,62 +1899,83 @@ export function YouTubePractice({
           </p>
         </div>
 
-        {/* Bar-Numbered Chord Chart Grid (syncs with both A-B loop & bottom ProgressionBar) */}
+        {/* Compact Section-Grouped Chord Chart Grid (syncs with both A-B loop & bottom ProgressionBar) */}
         {parsedBars.length > 0 && (
-          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-            {parsedBars.map(({ barNumber, items }) => {
-              const barHasActive = items.some((it) => it.globalIdx === effectiveActiveChordIdx)
-              return (
-                <div
-                  key={`bar-${barNumber}`}
-                  className={`rounded-xl border p-1.5 transition ${
-                    barHasActive
-                      ? 'border-emerald-400/70 bg-emerald-500/10 shadow-[0_0_16px_-6px_rgba(16,185,129,0.7)]'
-                      : 'border-white/[0.08] bg-[#0b0d12]'
-                  }`}
-                >
-                  <div className="mb-1 flex items-center justify-between px-0.5 text-[9.5px] font-mono text-zinc-500">
-                    <span>{isZh ? `第 ${barNumber} 小節` : `Bar ${barNumber}`}</span>
-                    {items.length > 1 && (
-                      <span className="text-[9px] text-zinc-600">{items.length} chords</span>
-                    )}
+          <div className="max-h-[300px] space-y-2.5 overflow-y-auto pr-0.5">
+            {parsedSections.map((group, secIdx) => (
+              <div key={`${group.section ?? 'all'}-${secIdx}`} className="space-y-1.5">
+                {group.section && (
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center rounded-md border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-bold text-amber-200">
+                      {group.section}
+                    </span>
+                    <div className="h-px flex-1 bg-white/[0.08]" />
+                    <span className="font-mono text-[10px] text-zinc-500">
+                      {group.bars.length} {isZh ? '小節' : 'bars'}
+                    </span>
                   </div>
-                  <div className="flex items-stretch gap-1">
-                    {items.map(({ event, globalIdx }) => {
-                      const isLiveActive = globalIdx === effectiveActiveChordIdx
-                      const isSelected =
-                        effectiveActiveChordIdx < 0 && globalIdx === previewChordIdx
-                      return (
-                        <button
-                          key={`${event.symbol}-${globalIdx}`}
-                          type="button"
-                          style={{ flexGrow: Math.max(1, event.beats) }}
-                          onClick={() => {
-                            setSelectedChordIdx(globalIdx)
-                            setPreviewVoicingIdx(0)
-                            onAuditionChord(event.symbol)
-                          }}
-                          className={`flex min-w-0 flex-1 flex-col items-center justify-center rounded-lg border px-1.5 py-1.5 font-mono text-xs font-bold transition ${
-                            isLiveActive
-                              ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
-                              : isSelected
-                                ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
-                                : 'border-white/[0.06] bg-[#12151e] text-zinc-200 hover:border-amber-400/50 hover:text-amber-200'
-                          }`}
-                        >
-                          <span className="truncate">{event.symbol}</span>
-                          {(hasVariedChordBeats || items.length > 1) && (
-                            <span className="text-[9px] font-normal text-zinc-400">
-                              {event.beats}b
-                            </span>
+                )}
+                <div className="grid grid-cols-3 gap-1 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8">
+                  {group.bars.map(({ barNumber, items }) => {
+                    const barHasActive = items.some(
+                      (it) => it.globalIdx === effectiveActiveChordIdx,
+                    )
+                    return (
+                      <div
+                        key={`bar-${barNumber}`}
+                        className={`rounded-lg border p-1 transition ${
+                          barHasActive
+                            ? 'border-emerald-400/70 bg-emerald-500/10 shadow-[0_0_12px_-4px_rgba(16,185,129,0.7)]'
+                            : 'border-white/[0.08] bg-[#0b0d12]'
+                        }`}
+                      >
+                        <div className="mb-0.5 flex items-center justify-between px-0.5 font-mono text-[9px] text-zinc-500">
+                          <span>#{barNumber}</span>
+                          {items.length > 1 && (
+                            <span className="text-[8.5px] text-zinc-600">{items.length}</span>
                           )}
-                        </button>
-                      )
-                    })}
-                  </div>
+                        </div>
+                        <div className="flex items-stretch gap-0.5">
+                          {items.map(({ event, globalIdx }) => {
+                            const isLiveActive = globalIdx === effectiveActiveChordIdx
+                            const isSelected =
+                              effectiveActiveChordIdx < 0 && globalIdx === previewChordIdx
+                            return (
+                              <button
+                                key={`${event.symbol}-${globalIdx}`}
+                                type="button"
+                                style={{ flexGrow: Math.max(1, event.beats) }}
+                                onClick={() => {
+                                  setSelectedChordIdx(globalIdx)
+                                  setPreviewVoicingIdx(0)
+                                  onAuditionChord(event.symbol)
+                                }}
+                                className={`flex min-w-0 flex-1 flex-col items-center justify-center rounded border px-1 py-1 font-mono text-[11px] font-bold leading-tight transition ${
+                                  isLiveActive
+                                    ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                                    : isSelected
+                                      ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
+                                      : 'border-white/[0.06] bg-[#12151e] text-zinc-200 hover:border-amber-400/50 hover:text-amber-200'
+                                }`}
+                              >
+                                <span className="w-full truncate text-center">
+                                  {event.symbol}
+                                </span>
+                                {(hasVariedChordBeats || items.length > 1) && (
+                                  <span className="text-[8.5px] font-normal text-zinc-400">
+                                    {event.beats}b
+                                  </span>
+                                )}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )
+                  })}
                 </div>
-              )
-            })}
+              </div>
+            ))}
           </div>
         )}
 
@@ -1928,6 +2034,33 @@ export function YouTubePractice({
                       aria-label="Next voicing"
                     >
                       <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {showChordDiagram && (
+                  <div className="inline-flex rounded-md border border-white/[0.08] bg-[#12151e] p-0.5 text-[10.5px]">
+                    <button
+                      type="button"
+                      onClick={() => setDiagramOrientation('vertical')}
+                      className={`rounded px-1.5 py-0.5 font-medium transition ${
+                        diagramOrientation === 'vertical'
+                          ? 'bg-amber-500/25 text-amber-200'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {isZh ? '直向' : 'Vert'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDiagramOrientation('horizontal')}
+                      className={`rounded px-1.5 py-0.5 font-medium transition ${
+                        diagramOrientation === 'horizontal'
+                          ? 'bg-amber-500/25 text-amber-200'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {isZh ? '橫向指板' : 'Horiz'}
                     </button>
                   </div>
                 )}
@@ -1997,21 +2130,198 @@ export function YouTubePractice({
 
             {showChordDiagram && (
               previewData.activeVoicing ? (
-                <div className="mx-auto max-w-[240px]">
-                  <VerticalChordBox
-                    voicing={previewData.activeVoicing}
-                    tuningMidi={previewData.tuning.midi}
-                    tuningNames={previewData.tuning.names}
-                    chordNotes={previewData.info.notes}
-                    chordChromas={previewData.info.chromas}
-                    chordDegreeLabels={previewData.info.degreeLabels}
-                    soundingScaleChromas={previewData.info.chromas}
-                    capo={capo}
-                    preferFlats={preferFlats}
-                    labelMode="note"
-                    onPlayNote={(midi) => void audioEngine.playNote(midi)}
-                  />
-                </div>
+                diagramOrientation === 'vertical' ? (
+                  <div className="mx-auto max-w-[240px]">
+                    <VerticalChordBox
+                      voicing={previewData.activeVoicing}
+                      tuningMidi={previewData.tuning.midi}
+                      tuningNames={previewData.tuning.names}
+                      chordNotes={previewData.info.notes}
+                      chordChromas={previewData.info.chromas}
+                      chordDegreeLabels={previewData.info.degreeLabels}
+                      soundingScaleChromas={previewData.info.chromas}
+                      capo={capo}
+                      preferFlats={preferFlats}
+                      labelMode="note"
+                      onPlayNote={(midi) => void audioEngine.playNote(midi)}
+                    />
+                  </div>
+                ) : (
+                  (() => {
+                    const v = previewData.activeVoicing
+                    const totalFrets = Math.max(15, v.maxFret + 1)
+                    const width = 920
+                    const height = 166
+                    const leftPad = 48
+                    const rightPad = 16
+                    const topPad = 24
+                    const bottomPad = 22
+                    const boardW = width - leftPad - rightPad
+                    const fretW = boardW / totalFrets
+                    const strGap = (height - topPad - bottomPad) / 5
+                    const getY = (sIdx: number) => topPad + (5 - sIdx) * strGap
+                    const getX = (f: number) =>
+                      f === 0 ? leftPad - 15 : leftPad + (f - 0.5) * fretW
+                    const rootChroma = previewData.info.chromas[0] ?? -1
+                    const inlays = new Set([3, 5, 7, 9, 15])
+                    return (
+                      <div className="overflow-x-auto">
+                        <svg
+                          viewBox={`0 0 ${width} ${height}`}
+                          className="w-full max-h-[168px] min-w-[540px] select-none"
+                          role="img"
+                          aria-label={`${previewChordSymbol} horizontal fretboard`}
+                        >
+                          <rect
+                            x={leftPad}
+                            y={topPad - 10}
+                            width={boardW}
+                            height={height - topPad - bottomPad + 20}
+                            rx={6}
+                            fill="#14131a"
+                            stroke="rgba(255,255,255,0.08)"
+                          />
+                          <rect
+                            x={leftPad - 3}
+                            y={topPad - 10}
+                            width={6}
+                            height={height - topPad - bottomPad + 20}
+                            rx={2}
+                            fill={capo > 0 ? '#10b981' : '#d4d4d8'}
+                          />
+                          {Array.from({ length: totalFrets }, (_, i) => i + 1).map((f) => {
+                            const x = leftPad + f * fretW
+                            const cx = getX(f)
+                            return (
+                              <g key={`h-fret-${f}`}>
+                                <line
+                                  x1={x}
+                                  y1={topPad - 10}
+                                  x2={x}
+                                  y2={height - bottomPad + 10}
+                                  stroke="rgba(255,255,255,0.14)"
+                                  strokeWidth={f === 12 ? 2 : 1.1}
+                                />
+                                {inlays.has(f) && (
+                                  <circle
+                                    cx={cx}
+                                    cy={topPad + strGap * 2.5}
+                                    r={3.5}
+                                    fill="rgba(255,255,255,0.09)"
+                                  />
+                                )}
+                                {f === 12 && (
+                                  <>
+                                    <circle cx={cx} cy={topPad + strGap * 1.5} r={3.5} fill="rgba(255,255,255,0.12)" />
+                                    <circle cx={cx} cy={topPad + strGap * 3.5} r={3.5} fill="rgba(255,255,255,0.12)" />
+                                  </>
+                                )}
+                                <text
+                                  x={cx}
+                                  y={height - 5}
+                                  textAnchor="middle"
+                                  className="fill-zinc-500 font-mono text-[9.5px]"
+                                >
+                                  {f}
+                                </text>
+                              </g>
+                            )
+                          })}
+                          {previewData.tuning.names.map((sName, sIdx) => {
+                            const y = getY(sIdx)
+                            const fret = v.frets[sIdx]
+                            const isMuted = fret === null
+                            return (
+                              <g key={`h-str-${sIdx}`}>
+                                <line
+                                  x1={leftPad}
+                                  y1={y}
+                                  x2={leftPad + boardW}
+                                  y2={y}
+                                  stroke="rgba(255,255,255,0.28)"
+                                  strokeWidth={1 + (5 - sIdx) * 0.25}
+                                />
+                                <text
+                                  x={14}
+                                  y={y + 3.5}
+                                  textAnchor="middle"
+                                  className="fill-zinc-400 font-mono text-[10px] font-semibold"
+                                >
+                                  {sName}
+                                </text>
+                                {isMuted && (
+                                  <text
+                                    x={leftPad - 15}
+                                    y={y + 3.5}
+                                    textAnchor="middle"
+                                    className="fill-rose-400/80 font-mono text-[10px] font-bold"
+                                  >
+                                    ×
+                                  </text>
+                                )}
+                                {!isMuted && (() => {
+                                  const cx = getX(fret)
+                                  const shapeMidi = previewData.tuning.midi[sIdx] + fret
+                                  const chroma = ((shapeMidi % 12) + 12) % 12
+                                  const isRoot = chroma === rootChroma
+                                  const noteIdx = previewData.info.chromas.indexOf(chroma)
+                                  const label =
+                                    noteIdx >= 0
+                                      ? previewData.info.notes[noteIdx]
+                                      : (preferFlats
+                                          ? ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B']
+                                          : ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'])[chroma]
+                                  const fill =
+                                    fret === 0
+                                      ? '#0b0d12'
+                                      : isRoot
+                                        ? '#f59e0b'
+                                        : v.type === 'drop2'
+                                          ? '#d946ef'
+                                          : '#0ea5e9'
+                                  const stroke = isRoot
+                                    ? '#fcd34d'
+                                    : v.type === 'drop2'
+                                      ? '#f0abfc'
+                                      : '#7dd3fc'
+                                  return (
+                                    <g
+                                      className="cursor-pointer"
+                                      onClick={() => void audioEngine.playNote(shapeMidi + capo)}
+                                    >
+                                      <circle
+                                        cx={cx}
+                                        cy={y}
+                                        r={9.5}
+                                        fill={fill}
+                                        stroke={stroke}
+                                        strokeWidth={fret === 0 ? 1.8 : 1.3}
+                                      />
+                                      <text
+                                        x={cx}
+                                        y={y + 3.3}
+                                        textAnchor="middle"
+                                        className={`font-mono text-[9.5px] font-bold ${
+                                          fret === 0
+                                            ? isRoot
+                                              ? 'fill-amber-300'
+                                              : 'fill-sky-300'
+                                            : 'fill-zinc-950'
+                                        }`}
+                                      >
+                                        {label}
+                                      </text>
+                                    </g>
+                                  )
+                                })()}
+                              </g>
+                            )
+                          })}
+                        </svg>
+                      </div>
+                    )
+                  })()
+                )
               ) : (
                 <p className="py-3 text-center text-[11px] text-zinc-500">
                   {previewDrop2
