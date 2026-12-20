@@ -1,13 +1,16 @@
 import { Chord, Note } from 'tonal'
 import type { Lang } from '../i18n'
 import {
+  getDiatonicChords,
   getChordInfo,
+  ROOT_KEYS,
   type Mode,
   type RootKey,
   type TuningId,
 } from './musicTheory'
 import { getGuitarVoicings, type GuitarVoicing } from './voicings'
 import { FIREBASE_AI_FUNCTION_URL } from './firebase'
+import type { TimeSignature } from './rhythms'
 
 export type AiStyleId =
   | 'citypop'
@@ -15,6 +18,8 @@ export type AiStyleId =
   | 'jazz'
   | 'jpop'
   | 'emotional'
+
+export type AiArrangementMood = 'warm' | 'dreamy' | 'bold' | 'nostalgic'
 
 export type AiTaskMode = 'reharmonize' | 'voicelead'
 
@@ -46,6 +51,21 @@ export interface AiReharmonizeResult {
   model: string
   fallbackNote?: string
   diagnosticDetail?: string
+  authRequired?: boolean
+}
+
+export interface AiArrangementResult {
+  title: string
+  summary: string
+  rootKey: RootKey
+  mode: Mode
+  bpm: number
+  timeSignature: TimeSignature
+  sectionA: AiReharmonizeChord[]
+  sectionB: AiReharmonizeChord[]
+  provider: AiProviderUsed
+  model: string
+  fallbackNote?: string
   authRequired?: boolean
 }
 
@@ -1044,4 +1064,348 @@ export async function requestAiReharmonize(params: {
     fallbackNote,
     diagnosticDetail: errors.length > 0 ? errors.join(' | ') : undefined,
   })
+}
+
+export interface AiArrangementRequest {
+  prompt: string
+  style: AiStyleId
+  mood?: AiArrangementMood
+  localVariation?: number
+  rootKey?: RootKey
+  mode?: Mode
+  bpm?: number
+  timeSignature?: TimeSignature
+  tuningId?: TuningId
+  lang: Lang
+  settings: AiClientSettings
+  isSignedIn?: boolean
+  authToken?: string | null
+}
+
+function arrangementMoodLabel(mood: AiArrangementMood | undefined, lang: Lang): string {
+  const labels: Record<AiArrangementMood, { zh: string; en: string }> = {
+    warm: { zh: '溫暖', en: 'warm' },
+    dreamy: { zh: '夢幻', en: 'dreamy' },
+    bold: { zh: '有力量', en: 'bold' },
+    nostalgic: { zh: '懷舊', en: 'nostalgic' },
+  }
+  return labels[mood ?? 'nostalgic'][lang]
+}
+
+function buildArrangementPrompts(params: AiArrangementRequest): {
+  systemPrompt: string
+  userPrompt: string
+} {
+  const systemPrompt = [
+    'You are FretDock AI, an expert guitar arranger who creates clear, playable chord arrangements for guitar learners.',
+    'Create a fresh arrangement from the user idea. Return exactly four chords for sectionA (verse) and four chords for sectionB (chorus). Each chord represents one full measure and must use the requested time signature beat count.',
+    'Choose a comfortable guitar key when the requested key is auto. Prefer common guitar-friendly chord symbols compatible with tonal.js. Avoid unicode symbols such as Δ or ø.',
+    'Choose a tempo between 40 and 240 BPM. Keep title under 80 characters, summary under 240 characters, and each plain-language chord reason under 160 characters.',
+    params.lang === 'zh'
+      ? 'Write all text in natural Traditional Chinese. Explain listening or playing effects in everyday language without depending on theory jargon.'
+      : 'Write all text in concise, natural English. Explain listening or playing effects in everyday language without depending on theory jargon.',
+    'Return ONLY valid JSON matching this schema: {"title":"string","summary":"string","rootKey":"C","mode":"major","bpm":92,"timeSignature":"4/4","sectionA":[{"symbol":"Cmaj7","beats":4,"reason":"string"},{"symbol":"Am7","beats":4,"reason":"string"},{"symbol":"Fmaj7","beats":4,"reason":"string"},{"symbol":"G7","beats":4,"reason":"string"}],"sectionB":[{"symbol":"Fmaj7","beats":4,"reason":"string"},{"symbol":"G7","beats":4,"reason":"string"},{"symbol":"Cmaj7","beats":4,"reason":"string"},{"symbol":"Am7","beats":4,"reason":"string"}]}',
+  ].join('\n')
+
+  const userPrompt = [
+    `Requested key: ${params.rootKey ?? 'auto'}`,
+    `Requested mode: ${params.mode ?? 'auto'}`,
+    `Requested mood: ${arrangementMoodLabel(params.mood, params.lang)}`,
+    `Time signature: ${params.timeSignature ?? '4/4'}`,
+    `Requested tempo: ${params.bpm ?? 'choose between 60 and 140 BPM'}`,
+    `Target style preset: ${params.style}`,
+    `User idea: ${params.prompt.trim() || 'Create a memorable, beginner-friendly guitar arrangement.'}`,
+  ].join('\n')
+
+  return { systemPrompt, userPrompt }
+}
+
+function parseArrangementResult(
+  raw: unknown,
+  params: AiArrangementRequest,
+  provider: AiProviderUsed,
+  model: string,
+): AiArrangementResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('AI returned an invalid arrangement')
+  }
+  const data = raw as Record<string, unknown>
+  const rootValue = params.rootKey ?? data.rootKey
+  const modeValue = params.mode ?? data.mode
+  const rootKey = typeof rootValue === 'string' && ROOT_KEYS.includes(rootValue as RootKey)
+    ? rootValue as RootKey
+    : null
+  const mode = modeValue === 'major' || modeValue === 'minor' || modeValue === 'harmonicMinor'
+    ? modeValue
+    : null
+  const timeSignature = params.timeSignature ?? data.timeSignature
+  const validTimeSignature =
+    timeSignature === '4/4' || timeSignature === '3/4' || timeSignature === '6/8'
+      ? timeSignature
+      : null
+  const bpmValue = params.bpm ?? data.bpm
+  if (
+    !rootKey ||
+    !mode ||
+    !validTimeSignature ||
+    typeof bpmValue !== 'number' ||
+    !Number.isInteger(bpmValue) ||
+    bpmValue < 40 ||
+    bpmValue > 240
+  ) {
+    throw new Error('AI returned invalid arrangement settings')
+  }
+
+  const beatsPerMeasure = validTimeSignature === '3/4' ? 3 : validTimeSignature === '6/8' ? 6 : 4
+  const normalizeSection = (value: unknown): AiReharmonizeChord[] => {
+    if (!Array.isArray(value) || value.length !== 4) {
+      throw new Error('AI must return four chords for each section')
+    }
+    return value.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error('AI returned an invalid chord')
+      }
+      const chord = item as Record<string, unknown>
+      const symbol = typeof chord.symbol === 'string' ? normalizeSymbol(chord.symbol) : ''
+      const reason = typeof chord.reason === 'string' ? chord.reason.trim() : ''
+      if (
+        symbol.length === 0 ||
+        symbol.length > 32 ||
+        getChordInfo(symbol).notes.length < 2 ||
+        reason.length === 0 ||
+        reason.length > 160
+      ) {
+        throw new Error('AI returned an invalid chord symbol or explanation')
+      }
+      return { symbol, beats: beatsPerMeasure, reason }
+    })
+  }
+
+  const unvoiced = [...normalizeSection(data.sectionA), ...normalizeSection(data.sectionB)]
+  const preferFlats = ['F', 'Bb', 'Eb', 'Ab', 'Db'].includes(rootKey)
+  const enriched = enrichWithGuitarVoiceLeading(unvoiced, params.tuningId ?? 'standard', preferFlats)
+  const title = typeof data.title === 'string' ? data.title.trim() : ''
+  const summary = typeof data.summary === 'string' ? data.summary.trim() : ''
+  if (!title || title.length > 80 || !summary || summary.length > 240) {
+    throw new Error('AI returned an invalid title or summary')
+  }
+
+  return {
+    title,
+    summary,
+    rootKey,
+    mode,
+    bpm: bpmValue,
+    timeSignature: validTimeSignature,
+    sectionA: enriched.slice(0, 4),
+    sectionB: enriched.slice(4, 8),
+    provider,
+    model,
+  }
+}
+
+function buildLocalArrangement(
+  params: AiArrangementRequest,
+  note?: string,
+  authRequired = false,
+): AiArrangementResult {
+  const rootKey = params.rootKey ?? 'C'
+  const mode = params.mode ?? 'major'
+  const timeSignature = params.timeSignature ?? '4/4'
+  const bpm = params.bpm ?? 92
+  const chords = getDiatonicChords(rootKey, mode, 'seventh')
+  const orders: Record<AiStyleId, { sectionA: number[]; sectionB: number[] }> = {
+    citypop: { sectionA: [0, 5, 3, 4], sectionB: [3, 4, 0, 5] },
+    neosoul: { sectionA: [0, 3, 5, 4], sectionB: [5, 3, 0, 4] },
+    jazz: { sectionA: [0, 5, 1, 4], sectionB: [1, 4, 0, 5] },
+    jpop: { sectionA: [0, 4, 5, 3], sectionB: [3, 4, 0, 5] },
+    emotional: { sectionA: [0, 5, 3, 4], sectionB: [5, 3, 0, 4] },
+  }
+  const alternateOrders: Record<AiStyleId, { sectionA: number[]; sectionB: number[] }> = {
+    citypop: { sectionA: [0, 5, 1, 4], sectionB: [3, 4, 5, 0] },
+    neosoul: { sectionA: [0, 5, 3, 4], sectionB: [5, 4, 0, 3] },
+    jazz: { sectionA: [0, 5, 3, 4], sectionB: [5, 3, 0, 4] },
+    jpop: { sectionA: [0, 4, 3, 5], sectionB: [3, 4, 5, 0] },
+    emotional: { sectionA: [0, 3, 5, 4], sectionB: [5, 4, 0, 3] },
+  }
+  const adjustDegreeForMood: Record<AiArrangementMood, (degreeIndex: number) => number> = {
+    warm: (degreeIndex) => degreeIndex === 4 ? 5 : degreeIndex,
+    dreamy: (degreeIndex) => degreeIndex === 4 ? 5 : degreeIndex === 3 ? 1 : degreeIndex,
+    bold: (degreeIndex) => [1, 2, 5].includes(degreeIndex) ? 4 : degreeIndex,
+    nostalgic: (degreeIndex) => degreeIndex,
+  }
+  const adjustDegree = adjustDegreeForMood[params.mood ?? 'nostalgic']
+  const variation = Math.abs(Math.trunc(params.localVariation ?? 0)) % 2
+  const order = variation === 0 ? orders[params.style] : alternateOrders[params.style]
+  const beats = timeSignature === '3/4' ? 3 : timeSignature === '6/8' ? 6 : 4
+  const createSection = (indices: number[], sectionName: string) => {
+    const adjustedDegrees: number[] = []
+    indices.forEach((degreeIndex) => {
+      const adjustedDegree = adjustDegree(degreeIndex)
+      const previousDegree = adjustedDegrees.at(-1)
+      if (adjustedDegree === previousDegree) {
+        const fallbackDegree = [degreeIndex, 0, 3, 5, 4, 2, 1, 6]
+          .find((candidate) => candidate !== previousDegree)
+        adjustedDegrees.push(fallbackDegree ?? adjustedDegree)
+      } else {
+        adjustedDegrees.push(adjustedDegree)
+      }
+    })
+
+    return adjustedDegrees.map((degreeIndex, index) => {
+      const chord = chords[degreeIndex] ?? chords[index]
+      return {
+        symbol: chord?.symbol ?? rootKey,
+        beats,
+        reason:
+          params.lang === 'zh'
+            ? sectionName === 'verse'
+              ? '主歌先用熟悉的和弦走向，讓旋律有空間展開。'
+              : '副歌把和弦推向更明亮的方向，讓情緒自然抬高。'
+            : sectionName === 'verse'
+              ? 'The verse uses a familiar progression that leaves room for a melody.'
+              : 'The chorus moves brighter to give the section a natural lift.',
+      }
+    })
+  }
+  const raw = {
+    title: params.lang === 'zh' ? '本機和弦範例' : 'Local Chord Example',
+    summary:
+      params.lang === 'zh'
+        ? '用熟悉的和弦鋪陳主歌，再讓副歌的情緒自然往上走。'
+        : 'A familiar verse opens the arrangement before the chorus lifts the mood.',
+    rootKey,
+    mode,
+    bpm,
+    timeSignature,
+    sectionA: createSection(order.sectionA, 'verse'),
+    sectionB: createSection(order.sectionB, 'chorus'),
+  }
+  const result = parseArrangementResult(raw, params, 'local-engine', 'FretDock Local Arrangement')
+  return {
+    ...result,
+    ...(note ? { fallbackNote: note } : {}),
+    ...(authRequired ? { authRequired: true } : {}),
+  }
+}
+
+export async function requestAiArrangement(
+  params: AiArrangementRequest,
+): Promise<AiArrangementResult> {
+  const { settings, lang, isSignedIn = false, authToken = null } = params
+  const tuningId = params.tuningId ?? 'standard'
+  const localNote =
+    lang === 'zh'
+      ? '目前顯示依曲風和情緒組合的本機和弦範例；不會解讀自由文字。'
+      : 'Showing a local example based on the selected style and mood; it does not interpret free-text prompts.'
+  if (settings.providerPreference === 'local') {
+    return buildLocalArrangement(params, localNote)
+  }
+
+  const { systemPrompt, userPrompt } = buildArrangementPrompts(params)
+  const errors: string[] = []
+  const hasAzureDirect = Boolean(settings.azureEndpoint.trim()) && Boolean(settings.azureApiKey.trim())
+  const hasDirectKeys = Boolean(settings.geminiApiKey.trim()) || hasAzureDirect
+  const order: ('gemini' | 'azure')[] =
+    settings.providerPreference === 'azure'
+      ? ['azure']
+      : settings.providerPreference === 'gemini'
+        ? ['gemini']
+        : ['gemini', 'azure']
+
+  if (hasDirectKeys) {
+    for (const provider of order) {
+      try {
+        if (provider === 'gemini' && settings.geminiApiKey.trim()) {
+          const { data, model } = await callGeminiDirect(
+            settings.geminiApiKey.trim(),
+            systemPrompt,
+            userPrompt,
+          )
+          return parseArrangementResult(data, { ...params, tuningId }, 'gemini', model)
+        }
+        if (provider === 'azure' && hasAzureDirect) {
+          const { data, model } = await callAzureAiFoundryDirect(
+            settings.azureEndpoint.trim(),
+            settings.azureApiKey.trim(),
+            systemPrompt,
+            userPrompt,
+          )
+          return parseArrangementResult(data, { ...params, tuningId }, 'azure-ai', model)
+        }
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error))
+      }
+    }
+  }
+
+  const baseUrl = settings.apiBaseUrl.trim().replace(/\/+$/, '')
+  const firebaseEndpoint = FIREBASE_AI_FUNCTION_URL
+  const useFirebaseFunction = Boolean(firebaseEndpoint) && !baseUrl
+  if (!isSignedIn && !hasDirectKeys && !baseUrl) {
+    return buildLocalArrangement(
+      params,
+      lang === 'zh'
+        ? '雲端 AI 需要登入 Google；目前先顯示本機和弦範例。'
+        : 'Google sign-in is required for cloud AI; showing a local chord example.',
+      true,
+    )
+  }
+
+  const endpoint = useFirebaseFunction
+    ? firebaseEndpoint
+    : `${baseUrl}/api/ai-reharmonize`
+  const isExtension = typeof window !== 'undefined' && window.location.protocol === 'chrome-extension:'
+  const canTryServerless = useFirebaseFunction || !isExtension || Boolean(baseUrl)
+  if (canTryServerless) {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (authToken) headers.Authorization = `Bearer ${authToken}`
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          chords: [],
+          rootKey: params.rootKey ?? 'auto',
+          mode: params.mode ?? 'auto',
+          style: params.style,
+          mood: params.mood ?? 'nostalgic',
+          taskMode: 'generate',
+          bpm: params.bpm,
+          timeSignature: params.timeSignature ?? '4/4',
+          prompt: params.prompt,
+          lang,
+          providerPreference: settings.providerPreference,
+        }),
+      })
+      if (response.ok) {
+        const payload = (await response.json()) as {
+          provider: AiProviderUsed
+          model: string
+          result: unknown
+        }
+        return parseArrangementResult(
+          payload.result,
+          { ...params, tuningId },
+          payload.provider,
+          payload.model,
+        )
+      }
+      if (response.status === 401) {
+        return buildLocalArrangement(
+          params,
+          lang === 'zh'
+            ? '請先登入 Google 使用雲端 AI；目前先顯示本機和弦範例。'
+            : 'Sign in with Google to use cloud AI; showing a local chord example.',
+          true,
+        )
+      }
+      const body = (await response.json().catch(() => null)) as { error?: string } | null
+      errors.push(body?.error ?? `Server HTTP ${response.status}`)
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  return buildLocalArrangement(params, localNote)
 }

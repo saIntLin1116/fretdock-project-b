@@ -52,6 +52,7 @@ export interface SavedVideoLoop {
 export interface ImportedStudioChord {
   symbol: string
   beats: number
+  section?: string
 }
 
 interface YouTubePracticeProps {
@@ -1989,6 +1990,7 @@ export function YouTubePractice({
                       batch: selectedOrderedChords.map((c) => ({
                         symbol: c.symbol,
                         beats: Math.max(1, Math.min(12, Math.round(c.beats))),
+                        ...(c.section ? { section: c.section } : {}),
                       })),
                     })
                   }
@@ -2021,6 +2023,7 @@ export function YouTubePractice({
                       selectedOrderedChords.map((c) => ({
                         symbol: c.symbol,
                         beats: c.beats,
+                        ...(c.section ? { section: c.section } : {}),
                       })),
                     )
                   }
@@ -2038,6 +2041,7 @@ export function YouTubePractice({
                       selectedOrderedChords.map((c) => ({
                         symbol: c.symbol,
                         beats: c.beats,
+                        ...(c.section ? { section: c.section } : {}),
                       })),
                       songBpm,
                       false,
@@ -2159,6 +2163,7 @@ export function YouTubePractice({
                                         1,
                                         Math.min(12, Math.round(c.beats)),
                                       ),
+                                      ...(c.section ? { section: c.section } : {}),
                                     })),
                                   })
                                 }}
@@ -2572,7 +2577,11 @@ export function YouTubePractice({
                 onToggleStudioPlay()
               } else {
                 onImportToStudio(
-                  parsedChords.map((c) => ({ symbol: c.symbol, beats: c.beats })),
+                  parsedChords.map((c) => ({
+                    symbol: c.symbol,
+                    beats: c.beats,
+                    ...(c.section ? { section: c.section } : {}),
+                  })),
                   songBpm,
                   true,
                 )
@@ -2602,7 +2611,11 @@ export function YouTubePractice({
             disabled={parsedChords.length === 0}
             onClick={() =>
               onImportToStudio(
-                parsedChords.map((c) => ({ symbol: c.symbol, beats: c.beats })),
+                parsedChords.map((c) => ({
+                  symbol: c.symbol,
+                  beats: c.beats,
+                  ...(c.section ? { section: c.section } : {}),
+                })),
                 songBpm,
                 false,
               )
@@ -2643,7 +2656,11 @@ export function YouTubePractice({
                   const finalName = draftName.trim() || fallbackTitle
                   const appliedKey = onSaveChordDraft(
                     finalName,
-                    parsedChords.map((c) => ({ symbol: c.symbol, beats: c.beats })),
+                    parsedChords.map((c) => ({
+                      symbol: c.symbol,
+                      beats: c.beats,
+                      ...(c.section ? { section: c.section } : {}),
+                    })),
                     songBpm,
                   )
                   setDraftName('')

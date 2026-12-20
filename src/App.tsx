@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronUp,
   Circle,
+  Compass,
   ExternalLink,
   Eye,
   EyeOff,
@@ -93,6 +94,8 @@ import {
 import { GuideModal } from './components/GuideModal'
 import { SpotlightTour } from './components/SpotlightTour'
 import { AiCoachModal } from './components/AiCoachModal'
+import { AiArrangementPage } from './components/AiArrangementPage'
+import { AudienceWelcomeModal } from './components/AudienceWelcomeModal'
 import { Tooltip } from './components/Tooltip'
 import { YouTubePractice, type SavedVideoLoop } from './components/YouTubePractice'
 import { CircleOfFifthsModal } from './components/CircleOfFifthsModal'
@@ -126,6 +129,7 @@ import {
   type UserPreferences,
 } from './lib/userDataStore'
 import type { User } from 'firebase/auth'
+import type { AiArrangementResult } from './lib/aiReharmonize'
 
 const FLAT_ROOTS = new Set<RootKey>(['F', 'Bb', 'Eb', 'Ab', 'Db'])
 const STORAGE_KEY_A = 'fretcraft_progression_v1'
@@ -146,6 +150,21 @@ function normalizeSlot(slot: ProgressionSlot): ProgressionSlot {
   }
 }
 
+function mapArrangementSection(
+  chords: AiArrangementResult['sectionA'],
+  section: 'A' | 'B',
+): ProgressionSlot[] {
+  const createdAt = Date.now()
+  return chords.map((chord, index) => ({
+    id: `ai-${section}-${createdAt}-${index}`,
+    symbol: chord.symbol,
+    beats: chord.beats,
+    voicingFilter: 'all',
+    voicingIndex: chord.recommendedVoicingIndex ?? 0,
+    positionLock: 'free' as PositionLockPreset,
+  }))
+}
+
 function loadSavedProgression(key: string): ProgressionSlot[] {
   try {
     const raw = localStorage.getItem(key)
@@ -160,16 +179,63 @@ function loadSavedProgression(key: string): ProgressionSlot[] {
   return []
 }
 
+type WorkspaceTab = 'studio' | 'youtube' | 'ai-creation'
+const AUDIENCE_ONBOARDED_KEY = 'fretdock_audience_onboarded_v1'
+const AUDIENCE_TAB_KEY = 'fretdock_audience_tab_v1'
+
+function getInitialWorkspaceTab(): WorkspaceTab {
+  if (typeof window === 'undefined') return 'studio'
+  const params = new URLSearchParams(window.location.search)
+  const demo = params.get('demo')
+  const tab = params.get('tab')
+  if (demo === 'ai' || tab === 'ai' || tab === 'ai-creation') return 'ai-creation'
+  if (tab === 'youtube') return 'youtube'
+  if (tab === 'studio') return 'studio'
+  try {
+    const saved = window.localStorage.getItem(AUDIENCE_TAB_KEY)
+    if (saved === 'studio' || saved === 'youtube' || saved === 'ai-creation') {
+      return saved
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'studio'
+}
+
+function shouldShowInitialAudienceModal(hasSharedState: boolean): boolean {
+  if (typeof window === 'undefined' || hasSharedState) return false
+  const params = new URLSearchParams(window.location.search)
+  if (params.has('demo') || params.has('tab')) return false
+  try {
+    return window.localStorage.getItem(AUDIENCE_ONBOARDED_KEY) !== '1'
+  } catch {
+    return false
+  }
+}
+
 export default function App() {
   const [sharedState] = useState(() => decodeShareFromLocation())
   const [initialPrefs] = useState<UserPreferences | null>(() => loadLocalPreferences())
   const [lang, setLang] = useState<Lang>(initialPrefs?.lang ?? 'zh')
-  const [workspaceTab, setWorkspaceTab] = useState<'studio' | 'youtube'>('studio')
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(getInitialWorkspaceTab)
+  const [showAudienceModal, setShowAudienceModal] = useState<boolean>(() =>
+    shouldShowInitialAudienceModal(Boolean(sharedState)),
+  )
+  const [showKeyExplorer, setShowKeyExplorer] = useState<boolean>(true)
+  const isDraggingFretboardRef = useRef<boolean>(false)
   const [hasMountedYoutube, setHasMountedYoutube] = useState(false)
+  const [hasMountedAiCreation, setHasMountedAiCreation] = useState(false)
+
+  useEffect(() => {
+    document.documentElement.lang = lang === 'zh' ? 'zh-Hant' : 'en'
+  }, [lang])
 
   useEffect(() => {
     if (workspaceTab === 'youtube') {
       setHasMountedYoutube(true)
+    }
+    if (workspaceTab === 'ai-creation') {
+      setHasMountedAiCreation(true)
     }
   }, [workspaceTab])
   const [compactHeader, setCompactHeader] = useState(false)
@@ -231,6 +297,9 @@ export default function App() {
   const [mutePlayback, setMutePlayback] = useState<boolean>(false)
   const [isPlaying, setIsPlaying] = useState<boolean>(false)
   const [playingIndex, setPlayingIndex] = useState<number | null>(null)
+  const [isArrangementPreviewing, setIsArrangementPreviewing] = useState(false)
+  const arrangementPreviewTimersRef = useRef<number[]>([])
+  const arrangementPreviewCycleRef = useRef(0)
 
   // Undo / Redo history stack for Section A & B progressions (up to 30 steps)
   type ProgSnapshot = { sectionA: ProgressionSlot[]; sectionB: ProgressionSlot[] }
@@ -340,10 +409,13 @@ export default function App() {
   const startSpotlightTour = () => {
     setShowGuide(false)
     setCompactHeader(false)
-    if (workspaceTab === 'studio') {
-      setShowFretboard(true)
-    } else {
+    if (workspaceTab === 'youtube') {
       setHasMountedYoutube(true)
+    } else {
+      if (workspaceTab === 'ai-creation') {
+        setWorkspaceTab('studio')
+      }
+      setShowFretboard(true)
     }
     setSpotlightTourStep(0)
     setShowSpotlightTour(true)
@@ -760,7 +832,7 @@ export default function App() {
 
   // Standalone Metronome (works independently without playing progression chords)
   useEffect(() => {
-    if (!standaloneMetronome || isPlaying || workspaceTab === 'youtube') {
+    if (!standaloneMetronome || isPlaying || workspaceTab !== 'studio') {
       setStandaloneBeat(-1)
       return
     }
@@ -849,14 +921,16 @@ export default function App() {
 
       setActiveSection(section)
       setPlayingIndex(indexInSection)
-      if (!useLoopSel) {
-        setSelectedSlotIds([slot.id])
+      if (!isDraggingFretboardRef.current) {
+        if (!useLoopSel) {
+          setSelectedSlotIds([slot.id])
+        }
+        setCustomChordOverride(slot.symbol)
+        setVoicingFilter(slotFilter)
+        setPositionLock(slotLock)
+        setVoicingIndex(slotVIdx)
+        setStringSetFilter(slotStringSet)
       }
-      setCustomChordOverride(slot.symbol)
-      setVoicingFilter(slotFilter)
-      setPositionLock(slotLock)
-      setVoicingIndex(slotVIdx)
-      setStringSetFilter(slotStringSet)
 
       let midiNotes: number[]
       if (slot.customFrets) {
@@ -1201,7 +1275,7 @@ export default function App() {
       }
 
       if (e.code !== 'Space') return
-      if (workspaceTab === 'youtube') return
+      if (workspaceTab !== 'studio') return
       if (isTyping) return
       if (progression.length === 0) return
       e.preventDefault()
@@ -1221,10 +1295,51 @@ export default function App() {
     handleRedo,
   ])
 
-  const stopPlayback = () => {
+  const stopPlayback = useCallback(() => {
     setIsPlaying(false)
     setPlayingIndex(null)
-  }
+  }, [])
+
+  const stopArrangementPreview = useCallback(() => {
+    arrangementPreviewCycleRef.current += 1
+    arrangementPreviewTimersRef.current.forEach((timer) => window.clearTimeout(timer))
+    arrangementPreviewTimersRef.current = []
+    setIsArrangementPreviewing(false)
+  }, [])
+
+  const handleArrangementPreview = useCallback((arrangement: AiArrangementResult | null) => {
+    stopArrangementPreview()
+    if (!arrangement) return
+
+    stopPlayback()
+    const cycle = arrangementPreviewCycleRef.current
+    const chords = [...arrangement.sectionA, ...arrangement.sectionB]
+    const beatsPerMeasure = arrangement.timeSignature === '3/4' ? 3 : arrangement.timeSignature === '6/8' ? 3 : 4
+    const measureMs = Math.round((beatsPerMeasure * 60_000) / arrangement.bpm)
+    setIsArrangementPreviewing(true)
+
+    chords.forEach((chord, index) => {
+      const timer = window.setTimeout(() => {
+        if (arrangementPreviewCycleRef.current !== cycle) return
+        const notes = getSoundingMidiNotes(chord.symbol, chord.recommendedVoicingIndex ?? 0)
+        void audioEngine.strumChord(notes, { durationSec: Math.min(2.2, Math.max(0.7, measureMs / 1000 * 0.82)) })
+      }, index * measureMs)
+      arrangementPreviewTimersRef.current.push(timer)
+    })
+
+    const finishTimer = window.setTimeout(() => {
+      if (arrangementPreviewCycleRef.current !== cycle) return
+      arrangementPreviewTimersRef.current = []
+      setIsArrangementPreviewing(false)
+    }, chords.length * measureMs)
+    arrangementPreviewTimersRef.current.push(finishTimer)
+  }, [getSoundingMidiNotes, stopArrangementPreview, stopPlayback])
+
+  useEffect(() => {
+    if (workspaceTab !== 'ai-creation') {
+      stopArrangementPreview()
+    }
+  }, [workspaceTab, stopArrangementPreview])
 
   const handleSelectRoot = (nextRoot: RootKey) => {
     stopPlayback()
@@ -1543,7 +1658,9 @@ export default function App() {
         ),
       )
     }
-    void audioEngine.strumChord(getSoundingMidiNotes(activeSoundingChord, idx))
+    if (!isPlaying) {
+      void audioEngine.strumChord(getSoundingMidiNotes(activeSoundingChord, idx))
+    }
   }
 
   const handleDragEditVoicing = (
@@ -1551,7 +1668,6 @@ export default function App() {
     detectedSymbol: string,
     detectedRoman?: string,
   ) => {
-    stopPlayback()
     if (primarySelectedSlotId) {
       setProgression((prev) =>
         prev.map((s) =>
@@ -1587,9 +1703,11 @@ export default function App() {
       })
     }
     setCustomChordOverride(detectedSymbol)
-    const midis = getCustomFretsSoundingMidi(newFrets, tuningId, capo)
-    if (midis.length > 0) {
-      void audioEngine.strumChord(midis)
+    if (!isPlaying) {
+      const midis = getCustomFretsSoundingMidi(newFrets, tuningId, capo)
+      if (midis.length > 0) {
+        void audioEngine.strumChord(midis)
+      }
     }
   }
 
@@ -1696,6 +1814,7 @@ export default function App() {
       symbol: string
       roman?: string
       beats?: number
+      section?: string
       customFrets?: (number | null)[]
     }[],
     insertAtIndex?: number,
@@ -1728,6 +1847,7 @@ export default function App() {
           voicingIndex: 0,
           positionLock: 'free',
           stringSetFilter: 'all',
+          ...(item.section ? { section: item.section } : {}),
           ...(item.customFrets ? { customFrets: [...item.customFrets] } : {}),
         }
       })
@@ -1742,6 +1862,82 @@ export default function App() {
       }
       return [...prev, ...newSlots]
     })
+  }
+
+  const handlePasteChordSheetInStudio = (
+    items: { symbol: string; beats: number; section?: string }[],
+    pasteMode: 'replace' | 'append',
+  ) => {
+    if (items.length === 0) return
+    if (pasteMode === 'append') {
+      handleAddChordsBatchToProgression(items)
+      return
+    }
+    stopPlayback()
+    const detected = detectKeyFromChords(items.map((c) => c.symbol))
+    const nextRootKey = detected?.rootKey ?? rootKey
+    const nextMode = detected?.mode ?? mode
+    if (detected) {
+      setRootKey(nextRootKey)
+      setMode(nextMode)
+      setCustomChordOverride(null)
+    }
+    const keyDiatonic = getDiatonicChords(nextRootKey, nextMode, complexity)
+    const now = Date.now()
+    const nextSlots: ProgressionSlot[] = items.slice(0, MAX_SLOTS).map((item, i) => {
+      const itemRoot = getChordInfo(item.symbol).root
+      const matched = keyDiatonic.find(
+        (dc) =>
+          dc.symbol === item.symbol ||
+          (dc.root === itemRoot &&
+            getChordInfo(dc.symbol).quality ===
+              getChordInfo(item.symbol).quality),
+      )
+      return {
+        id: `sheet-${now}-${i}`,
+        symbol: item.symbol,
+        roman: matched?.roman,
+        beats: Math.max(1, Math.min(12, Math.round(item.beats))),
+        voicingFilter: 'all',
+        voicingIndex: 0,
+        positionLock: 'free',
+        stringSetFilter: 'all',
+        ...(item.section ? { section: item.section } : {}),
+      }
+    })
+    setProgression(nextSlots)
+    setSelectedSlotIds([])
+    setAnchorSlotId(null)
+    setLoopSelectionActive(false)
+    setShowProgression(true)
+    if (nextSlots.length > 8) {
+      setShowKeyExplorer(false)
+    }
+  }
+
+  const handleSelectSectionSlots = (slotIds: string[]) => {
+    if (slotIds.length === 0) return
+    setSelectedSlotIds(slotIds)
+    setAnchorSlotId(slotIds[0])
+  }
+
+  const handleLoopSectionSlots = (slotIds: string[]) => {
+    if (slotIds.length === 0) return
+    const alreadyLoopingSame =
+      loopSelectionActive &&
+      selectedSlotIds.length === slotIds.length &&
+      slotIds.every((id) => selectedSlotIds.includes(id))
+    if (alreadyLoopingSame) {
+      setLoopSelectionActive(false)
+      return
+    }
+    setPlayChainAB(false)
+    setSelectedSlotIds(slotIds)
+    setAnchorSlotId(slotIds[0])
+    setLoopSelectionActive(true)
+    if (!isPlaying) {
+      setTimeout(() => setIsPlaying(true), 40)
+    }
   }
 
   const handleReorderProgression = (fromIndex: number, insertAtIndex: number) => {
@@ -1999,6 +2195,77 @@ export default function App() {
       sectionB,
       preferFlats,
       lang,
+    })
+  }
+
+  const handleApplyAiArrangement = (arrangement: AiArrangementResult) => {
+    stopPlayback()
+    stopArrangementPreview()
+    pushUndoSnapshot()
+    setRootKey(arrangement.rootKey)
+    setMode(arrangement.mode)
+    setCustomChordOverride(null)
+    setBpm(arrangement.bpm)
+    setTimeSignature(arrangement.timeSignature)
+    setSectionA(mapArrangementSection(arrangement.sectionA, 'A'))
+    setSectionB(mapArrangementSection(arrangement.sectionB, 'B'))
+    setActiveSection('A')
+    setPlayChainAB(true)
+    setSelectedSlotIds([])
+    setAnchorSlotId(null)
+    setShowProgression(true)
+    setWorkspaceTab('studio')
+  }
+
+  const handlePrintAiArrangement = (arrangement: AiArrangementResult) => {
+    openPrintableChordSheet({
+      rootKey: arrangement.rootKey,
+      mode: arrangement.mode,
+      bpm: arrangement.bpm,
+      timeSignature: arrangement.timeSignature,
+      rhythmId,
+      capo,
+      tuningId,
+      drumStyle: 'off',
+      bassStyle: 'off',
+      sectionA: mapArrangementSection(arrangement.sectionA, 'A'),
+      sectionB: mapArrangementSection(arrangement.sectionB, 'B'),
+      preferFlats: FLAT_ROOTS.has(arrangement.rootKey),
+      lang,
+      title: arrangement.provider === 'local-engine'
+        ? lang === 'zh' ? '本機和弦範例' : 'Local chord example'
+        : arrangement.title,
+      summary: arrangement.provider === 'local-engine'
+        ? lang === 'zh'
+          ? '用熟悉的和弦鋪陳主歌，再讓副歌的情緒自然往上走。'
+          : 'A familiar verse opens the arrangement before the chorus lifts the mood.'
+        : arrangement.summary,
+      sectionALabel: lang === 'zh' ? '主歌' : 'Verse',
+      sectionBLabel: lang === 'zh' ? '副歌' : 'Chorus',
+    })
+  }
+
+  const handleExportAiMidi = (arrangement: AiArrangementResult) => {
+    const titleSlug = arrangement.title
+      .normalize('NFKD')
+      .replace(/[^a-zA-Z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .toLowerCase()
+      .slice(0, 36) || 'arrangement'
+    downloadProgressionMidi({
+      slots: [
+        ...mapArrangementSection(arrangement.sectionA, 'A'),
+        ...mapArrangementSection(arrangement.sectionB, 'B'),
+      ],
+      bpm: arrangement.bpm,
+      timeSignature: arrangement.timeSignature,
+      rhythmId,
+      capo,
+      tuningId,
+      preferFlats: FLAT_ROOTS.has(arrangement.rootKey),
+      drumStyle: 'off',
+      bassStyle: 'off',
+      filename: `fretdock-${titleSlug}.mid`,
     })
   }
 
@@ -2322,60 +2589,160 @@ export default function App() {
               <p className="hidden sm:block text-xs text-zinc-400">{t.appTagline}</p>
             </div>
 
-            {/* PRO Workspace Mode Switcher: Chord Studio | YouTube Practice */}
-            <div className="ml-1 inline-flex items-center rounded-lg border border-white/[0.1] bg-[#12151e] p-0.5">
-              <button
-                type="button"
-                onClick={() => setWorkspaceTab('studio')}
-                className={`h-[34px] rounded-md px-3.5 text-[13.5px] font-bold transition ${
-                  workspaceTab === 'studio'
-                    ? 'bg-amber-500/25 text-amber-200'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
+            {/* PRO Workspace Mode Switcher: Studio | YouTube Practice | AI Create */}
+            <div className="ml-1 inline-flex flex-wrap items-center rounded-lg border border-white/[0.1] bg-[#12151e] p-0.5">
+              <Tooltip
+                side="bottom"
+                title={lang === 'zh' ? '編曲工作室（吉他自學・寫 Riff）' : 'Studio (Self-Learners & Riff Writing)'}
+                desc={
+                  lang === 'zh'
+                    ? '查把位指型、拖曳圓點改音、直接貼上和弦譜分段循環，邊播伴奏邊編 Riff。'
+                    : 'Explore voicings, drag notes to edit chords, paste sectioned charts, and jam riffs over playback.'
+                }
               >
-                {t.tabStudio}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  stopPlayback()
-                  setWorkspaceTab('youtube')
-                }}
-                className={`inline-flex h-[34px] items-center gap-1 rounded-md px-3.5 text-[13.5px] font-bold transition ${
-                  workspaceTab === 'youtube'
-                    ? 'bg-rose-500/25 text-rose-200'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
+                <button
+                  type="button"
+                  aria-pressed={workspaceTab === 'studio'}
+                  onClick={() => {
+                    stopArrangementPreview()
+                    setWorkspaceTab('studio')
+                    try {
+                      window.localStorage.setItem(AUDIENCE_TAB_KEY, 'studio')
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className={`inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 sm:h-[34px] sm:min-h-0 sm:px-3 text-xs sm:text-[13px] font-bold transition ${
+                    workspaceTab === 'studio'
+                      ? 'bg-amber-500/25 text-amber-200'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <span>{t.tabStudio}</span>
+                  <span className="hidden xl:inline text-[10px] font-normal opacity-75">
+                    {lang === 'zh' ? '指板編曲' : 'Arrange'}
+                  </span>
+                </button>
+              </Tooltip>
+              <Tooltip
+                side="bottom"
+                title={lang === 'zh' ? 'YouTube 練歌（熱音社員・抓歌練團）' : 'YouTube Practice (Band & Song Practice)'}
+                desc={
+                  lang === 'zh'
+                    ? '貼 YouTube 或純和弦譜，慢速 A-B 循環、測 BPM 與即時直／橫向指型預覽。'
+                    : 'Slow A-B looping, auto/tap BPM detection, and live chord diagrams.'
+                }
               >
-                <Youtube className="h-3 w-3 text-rose-400" />
-                {t.tabYoutube}
-              </button>
+                <button
+                  type="button"
+                  aria-pressed={workspaceTab === 'youtube'}
+                  onClick={() => {
+                    stopPlayback()
+                    stopArrangementPreview()
+                    setWorkspaceTab('youtube')
+                    try {
+                      window.localStorage.setItem(AUDIENCE_TAB_KEY, 'youtube')
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className={`inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 sm:h-[34px] sm:min-h-0 sm:px-3 text-xs sm:text-[13px] font-bold transition ${
+                    workspaceTab === 'youtube'
+                      ? 'bg-rose-500/25 text-rose-200'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Youtube className="h-3 w-3 text-rose-400" />
+                  <span>{t.tabYoutube}</span>
+                  <span className="hidden xl:inline text-[10px] font-normal opacity-75">
+                    {lang === 'zh' ? '跟歌練習' : 'Practice'}
+                  </span>
+                </button>
+              </Tooltip>
+              <Tooltip
+                side="bottom"
+                title={lang === 'zh' ? 'AI 創作（不懂樂理・靈感生成）' : 'AI Create (Ideas Without Theory)'}
+                desc={
+                  lang === 'zh'
+                    ? '打一句情緒或風格，AI 生成可彈可聽的和弦進行並白話解釋改編邏輯。'
+                    : 'Describe a mood or style to generate a playable guitar progression with plain explanations.'
+                }
+              >
+                <button
+                  type="button"
+                  aria-pressed={workspaceTab === 'ai-creation'}
+                  onClick={() => {
+                    stopPlayback()
+                    setShowSpotlightTour(false)
+                    setWorkspaceTab('ai-creation')
+                    try {
+                      window.localStorage.setItem(AUDIENCE_TAB_KEY, 'ai-creation')
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className={`inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 sm:h-[34px] sm:min-h-0 sm:px-3 text-xs sm:text-[13px] font-bold transition ${
+                    workspaceTab === 'ai-creation'
+                      ? 'bg-teal-400/15 text-teal-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3 text-teal-300" />
+                  <span>{t.tabAiCreate}</span>
+                  <span className="hidden xl:inline text-[10px] font-normal opacity-75">
+                    {lang === 'zh' ? '靈感生成' : 'Create'}
+                  </span>
+                </button>
+              </Tooltip>
             </div>
-            <button
-              type="button"
-              onClick={() => setCompactHeader((compact) => !compact)}
-              aria-expanded={!compactHeader}
-              aria-label={
-                compactHeader
-                  ? lang === 'zh' ? '展開工具列' : 'Expand toolbar'
-                  : lang === 'zh' ? '收合工具列' : 'Collapse toolbar'
-              }
-              title={
-                compactHeader
-                  ? lang === 'zh' ? '展開次要工具列' : 'Expand secondary toolbar'
-                  : lang === 'zh' ? '收合次要工具列' : 'Collapse secondary toolbar'
-              }
-              className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-white/[0.08] bg-[#12151e] text-amber-300 transition hover:border-amber-400/50 hover:bg-amber-500/15"
-            >
-              {compactHeader ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronUp className="h-3.5 w-3.5" />
-              )}
-            </button>
+            {workspaceTab !== 'ai-creation' && (
+              <button
+                type="button"
+                onClick={() => setCompactHeader((compact) => !compact)}
+                aria-expanded={!compactHeader}
+                aria-label={
+                  compactHeader
+                    ? lang === 'zh' ? '展開工具列' : 'Expand toolbar'
+                    : lang === 'zh' ? '收合工具列' : 'Collapse toolbar'
+                }
+                title={
+                  compactHeader
+                    ? lang === 'zh' ? '展開次要工具列' : 'Expand secondary toolbar'
+                    : lang === 'zh' ? '收合次要工具列' : 'Collapse secondary toolbar'
+                }
+                className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-white/[0.08] bg-[#12151e] text-amber-300 transition hover:border-amber-400/50 hover:bg-amber-500/15"
+              >
+                {compactHeader ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
           </div>
 
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+            <Tooltip
+              side="bottom"
+              title={lang === 'zh' ? '情境分流入口' : 'Workflow Picker'}
+              desc={
+                lang === 'zh'
+                  ? '查看 AI 創作、編曲工作室、YouTube 練歌三種受眾情境並快速切換。'
+                  : 'Compare AI Create, Studio, and YouTube Practice workflows.'
+              }
+            >
+              <button
+                type="button"
+                onClick={() => setShowAudienceModal(true)}
+                className="inline-flex h-[34px] items-center gap-1 rounded-lg border border-white/[0.08] bg-[#12151e] px-2.5 text-xs font-semibold text-zinc-300 transition hover:border-teal-400/40 hover:text-teal-200"
+              >
+                <Compass className="h-3.5 w-3.5 text-teal-300" />
+                <span className="hidden sm:inline">
+                  {lang === 'zh' ? '情境分流' : 'Modes'}
+                </span>
+              </button>
+            </Tooltip>
+
             <Tooltip
               side="bottom"
               title={t.guideTitle}
@@ -2426,7 +2793,7 @@ export default function App() {
           </div>
           </div>
 
-          {!compactHeader && (
+          {!compactHeader && workspaceTab !== 'ai-creation' && (
             <div className="mt-2.5 flex w-full flex-col gap-1.5 border-t border-white/[0.06] pt-2 pb-3.5 sm:flex-row sm:flex-wrap sm:items-end sm:gap-2">
             {/* Mobile Row 1: Fav, Sub, Fretboard, Prog, Instrument (dissolves via sm:contents on desktop) */}
             <div className="flex w-full items-center gap-1 sm:contents">
@@ -2964,6 +3331,7 @@ export default function App() {
                       voicingFilter: 'all',
                       voicingIndex: 0,
                       positionLock: 'free',
+                      ...(item.section ? { section: item.section } : {}),
                     }
                   })
                 pushUndoSnapshot()
@@ -3003,6 +3371,7 @@ export default function App() {
                       voicingFilter: 'all',
                       voicingIndex: 0,
                       positionLock: 'free',
+                      ...(item.section ? { section: item.section } : {}),
                     }
                   })
                 pushUndoSnapshot()
@@ -3045,6 +3414,23 @@ export default function App() {
             />
           </div>
         )}
+        {hasMountedAiCreation && (
+          <div className={workspaceTab === 'ai-creation' ? 'block' : 'hidden'}>
+            <AiArrangementPage
+              lang={lang}
+              tuningId={tuningId}
+              isSignedIn={Boolean(authUser)}
+              isFirebaseReady={isFirebaseConfigured}
+              isPreviewing={isArrangementPreviewing}
+              getAuthToken={() => getCurrentUserIdToken()}
+              onRequestGoogleSignIn={() => void handleGoogleSignIn()}
+              onApplyArrangement={handleApplyAiArrangement}
+              onPreviewArrangement={handleArrangementPreview}
+              onOpenPracticeSheet={handlePrintAiArrangement}
+              onExportMidi={handleExportAiMidi}
+            />
+          </div>
+        )}
         <div
           className={
             workspaceTab === 'studio'
@@ -3054,42 +3440,91 @@ export default function App() {
         >
           {/* Left / Main Stage */}
           <div className="flex min-w-0 flex-1 flex-col gap-3">
-            <KeyExplorer
-              lang={lang}
-              rootKey={rootKey}
-              mode={mode}
-              complexity={complexity}
-              diatonicChords={diatonicChords}
-              selectedDegreeIndex={selectedDegreeIndex}
-              activeChordSymbol={activeSoundingChord}
-              kbNavRow={kbNavRow}
-              kbNavVisible={kbNavVisible}
-              searchInputRef={searchInputRef}
-              onSelectRoot={(rk) => {
-                setKbNavRow('root')
-                setKbNavVisible(false)
-                handleSelectRoot(rk)
-              }}
-              onSelectMode={handleSelectMode}
-              onSelectComplexity={handleSelectComplexity}
-              onSwitchRelative={handleSwitchRelative}
-              onSwitchParallel={handleSwitchParallel}
-              onSelectDiatonicChord={(chord) => {
-                setKbNavRow('diatonic')
-                setKbNavVisible(false)
-                handleSelectDiatonicChord(chord)
-              }}
-              onSelectExtension={(sym) => {
-                const isAlt = selectedDiatonic.alteredExtensions.some(
-                  (ext) => ext.symbol === sym,
-                )
-                setKbNavRow(isAlt ? 'alteredExt' : 'diatonicExt')
-                setKbNavVisible(false)
-                handleSelectExtension(sym)
-              }}
-              onSelectQuickChord={handleSelectQuickChord}
-              onAddChordToProgression={handleAddToProgression}
-            />
+            {showKeyExplorer ? (
+              <div className="relative">
+                <KeyExplorer
+                  lang={lang}
+                  rootKey={rootKey}
+                  mode={mode}
+                  complexity={complexity}
+                  diatonicChords={diatonicChords}
+                  selectedDegreeIndex={selectedDegreeIndex}
+                  activeChordSymbol={activeSoundingChord}
+                  kbNavRow={kbNavRow}
+                  kbNavVisible={kbNavVisible}
+                  searchInputRef={searchInputRef}
+                  onSelectRoot={(rk) => {
+                    setKbNavRow('root')
+                    setKbNavVisible(false)
+                    handleSelectRoot(rk)
+                  }}
+                  onSelectMode={handleSelectMode}
+                  onSelectComplexity={handleSelectComplexity}
+                  onSwitchRelative={handleSwitchRelative}
+                  onSwitchParallel={handleSwitchParallel}
+                  onSelectDiatonicChord={(chord) => {
+                    setKbNavRow('diatonic')
+                    setKbNavVisible(false)
+                    handleSelectDiatonicChord(chord)
+                  }}
+                  onSelectExtension={(sym) => {
+                    const isAlt = selectedDiatonic.alteredExtensions.some(
+                      (ext) => ext.symbol === sym,
+                    )
+                    setKbNavRow(isAlt ? 'alteredExt' : 'diatonicExt')
+                    setKbNavVisible(false)
+                    handleSelectExtension(sym)
+                  }}
+                  onSelectQuickChord={handleSelectQuickChord}
+                  onAddChordToProgression={handleAddToProgression}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKeyExplorer(false)}
+                  title={
+                    lang === 'zh'
+                      ? '收合選調區，讓指板與下方草稿條同屏顯示'
+                      : 'Collapse Key Explorer to focus on Fretboard + Progression Bar'
+                  }
+                  className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#0b0d12]/90 px-2 py-0.5 text-[10.5px] font-medium text-zinc-400 transition hover:border-amber-400/40 hover:text-amber-200"
+                >
+                  <ChevronUp className="h-3 w-3" />
+                  {lang === 'zh' ? '收合選調區' : 'Collapse Key'}
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#12151e] px-3 py-1.5 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-bold text-amber-300">
+                    {rootKey}{' '}
+                    {lang === 'zh'
+                      ? mode === 'major'
+                        ? '大調'
+                        : mode === 'minor'
+                          ? '小調'
+                          : '和聲小調'
+                      : mode === 'major'
+                        ? 'Major'
+                        : mode === 'minor'
+                          ? 'Minor'
+                          : 'Harmonic Minor'}
+                  </span>
+                  <span className="text-[11px] text-zinc-400">
+                    {lang === 'zh'
+                      ? '專注模式：指板＋分段草稿條同屏（播放時可直接點按指板彈 Riff）'
+                      : 'Focus view: Fretboard + Progression Bar (play riffs on fretboard during playback)'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowKeyExplorer(true)}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-400/35 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/20"
+                >
+                  <ChevronDown className="h-3 w-3" />
+                  {lang === 'zh' ? '展開選調與和弦盤' : 'Show Key Explorer'}
+                </button>
+              </div>
+            )}
 
             {showFavorites && (
               <FavoritesPanel
@@ -3186,6 +3621,9 @@ export default function App() {
                 onDragEditVoicing={handleDragEditVoicing}
                 onRenameCustomVoicing={handleRenameCustomVoicing}
                 onResetCustomVoicing={handleResetCustomVoicing}
+                onDragEditActiveChange={(active) => {
+                  isDraggingFretboardRef.current = active
+                }}
               />
             )}
           </div>
@@ -3209,7 +3647,7 @@ export default function App() {
         </div>
 
         {/* Shared Bottom Progression Bar (sticky at bottom on desktop >=1024x640, inline on portrait & landscape phones) */}
-        {showProgression && (
+        {showProgression && workspaceTab !== 'ai-creation' && (
           <div data-tour="tour-progression" className="mt-3 [@media(min-width:1024px)_and_(min-height:640px)]:sticky [@media(min-width:1024px)_and_(min-height:640px)]:bottom-2 [@media(min-width:1024px)_and_(min-height:640px)]:z-30">
             <ProgressionBar
               lang={lang}
@@ -3346,6 +3784,9 @@ export default function App() {
               onPrintChordSheet={handlePrintChordSheet}
               onDropChord={handleAddToProgression}
               onDropChordsBatch={handleAddChordsBatchToProgression}
+              onPasteChordSheet={handlePasteChordSheetInStudio}
+              onSelectSectionSlots={handleSelectSectionSlots}
+              onLoopSectionSlots={handleLoopSectionSlots}
               onReorderSlots={handleReorderProgression}
               onOpenAiCoach={() => setShowAiCoach(true)}
             />
@@ -3389,6 +3830,33 @@ export default function App() {
         </div>
       </footer>
 
+      {showAudienceModal && (
+        <AudienceWelcomeModal
+          lang={lang}
+          currentTab={workspaceTab}
+          onSelectTab={(nextTab) => {
+            stopPlayback()
+            stopArrangementPreview()
+            setWorkspaceTab(nextTab)
+            setShowAudienceModal(false)
+            try {
+              window.localStorage.setItem(AUDIENCE_ONBOARDED_KEY, '1')
+              window.localStorage.setItem(AUDIENCE_TAB_KEY, nextTab)
+            } catch {
+              // ignore
+            }
+          }}
+          onClose={() => {
+            setShowAudienceModal(false)
+            try {
+              window.localStorage.setItem(AUDIENCE_ONBOARDED_KEY, '1')
+            } catch {
+              // ignore
+            }
+          }}
+        />
+      )}
+
       {showGuide && (
         <GuideModal
           lang={lang}
@@ -3400,7 +3868,7 @@ export default function App() {
       {showSpotlightTour && (
         <SpotlightTour
           lang={lang}
-          mode={workspaceTab}
+          mode={workspaceTab === 'youtube' ? 'youtube' : 'studio'}
           step={spotlightTourStep}
           onStepChange={handleSpotlightStepChange}
           onSwitchToYoutubeTour={switchToYoutubeSpotlightTour}

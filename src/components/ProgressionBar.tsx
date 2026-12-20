@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
   Copy,
   Download,
   FolderOpen,
@@ -41,7 +42,17 @@ import type {
   StringSetFilter,
   VoicingFilter,
 } from '../lib/voicings'
-import type { Mode, RootKey, TuningId } from '../lib/musicTheory'
+import {
+  detectKeyFromChords,
+  type Mode,
+  type RootKey,
+  type TuningId,
+} from '../lib/musicTheory'
+import {
+  formatChordsTextCase,
+  parseChordSheetText,
+  sanitizeChordSheetChars,
+} from '../lib/chordSheetParser'
 import { PROGRESSION_PRESETS } from '../lib/presets'
 import {
   getBeatOptionsForTimeSig,
@@ -67,6 +78,8 @@ export interface ProgressionSlot {
   positionLock?: PositionLockPreset
   /** Per-slot four-string set filter */
   stringSetFilter?: StringSetFilter
+  /** Optional song section label (e.g. 主歌, 導歌, 副歌, 結尾, Verse, Chorus) */
+  section?: string
   /** Optional custom 6-string frets created by dragging notes on the fretboard (string 6..1, null = muted) */
   customFrets?: (number | null)[]
 }
@@ -164,6 +177,12 @@ interface ProgressionBarProps {
     customFrets?: (number | null)[],
   ) => void
   onDropChordsBatch?: (items: DragChordItem[], insertAtIndex?: number) => void
+  onPasteChordSheet?: (
+    items: { symbol: string; beats: number; section?: string }[],
+    mode: 'replace' | 'append',
+  ) => void
+  onSelectSectionSlots?: (slotIds: string[]) => void
+  onLoopSectionSlots?: (slotIds: string[]) => void
   onReorderSlots: (fromIndex: number, insertAtIndex: number) => void
   onOpenAiCoach?: () => void
 }
@@ -230,6 +249,9 @@ export function ProgressionBar({
   onPrintChordSheet,
   onDropChord,
   onDropChordsBatch,
+  onPasteChordSheet,
+  onSelectSectionSlots,
+  onLoopSectionSlots,
   onReorderSlots,
   onOpenAiCoach,
 }: ProgressionBarProps) {
@@ -244,7 +266,49 @@ export function ProgressionBar({
   const [shareCopied, setShareCopied] = useState(false)
   const [shareFailed, setShareFailed] = useState(false)
   const [voiceLeadFeedback, setVoiceLeadFeedback] = useState('')
-  const [openToolbarGroup, setOpenToolbarGroup] = useState<'edit' | 'tone' | 'save' | null>(null)
+  const [openToolbarGroup, setOpenToolbarGroup] = useState<
+    'edit' | 'tone' | 'save' | 'paste' | null
+  >(null)
+  const [pasteSheetText, setPasteSheetText] = useState('')
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({})
+
+  const parsedPasteChords = useMemo(
+    () =>
+      parseChordSheetText(
+        pasteSheetText,
+        timeSignature === '3/4' ? 3 : 4,
+      ),
+    [pasteSheetText, timeSignature],
+  )
+
+  const parsedPasteKey = useMemo(
+    () => detectKeyFromChords(parsedPasteChords.map((c) => c.symbol)),
+    [parsedPasteChords],
+  )
+
+  const sectionedSlotGroups = useMemo(() => {
+    const indexed = slots.map((slot, idx) => ({ slot, idx }))
+    const hasAnySection = indexed.some(({ slot }) => Boolean(slot.section))
+    if (!hasAnySection) {
+      return [{ key: 'all', label: undefined as string | undefined, items: indexed }]
+    }
+    const groups: {
+      key: string
+      label: string
+      items: { slot: ProgressionSlot; idx: number }[]
+    }[] = []
+    for (const entry of indexed) {
+      const label =
+        entry.slot.section ?? (lang === 'zh' ? '主歌 / 前段' : 'Section 1')
+      const prev = groups[groups.length - 1]
+      if (prev && prev.label === label) {
+        prev.items.push(entry)
+      } else {
+        groups.push({ key: `${label}-${groups.length}`, label, items: [entry] })
+      }
+    }
+    return groups
+  }, [slots, lang])
 
   const handleBarDragOver = (e: React.DragEvent) => {
     const types = Array.from(e.dataTransfer.types)
@@ -583,6 +647,9 @@ export function ProgressionBar({
           ['edit', t.progEditGroup],
           ['tone', t.progToneGroup],
           ['save', t.progSaveGroup],
+          ...(onPasteChordSheet
+            ? ([['paste', lang === 'zh' ? '貼上和弦譜' : 'Paste Chart']] as const)
+            : []),
         ] as const).map(([group, label]) => {
           const isOpen = openToolbarGroup === group
           return (
@@ -594,10 +661,15 @@ export function ProgressionBar({
               onClick={() => setOpenToolbarGroup((current) => current === group ? null : group)}
               className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold transition sm:text-[11px] ${
                 isOpen
-                  ? 'border-amber-400/40 bg-amber-500/15 text-amber-200'
-                  : 'border-white/[0.08] bg-[#0b0d12]/80 text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                  ? group === 'paste'
+                    ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
+                    : 'border-amber-400/40 bg-amber-500/15 text-amber-200'
+                  : group === 'paste'
+                    ? 'border-cyan-400/25 bg-cyan-950/30 text-cyan-200/90 hover:border-cyan-400/50 hover:text-cyan-100'
+                    : 'border-white/[0.08] bg-[#0b0d12]/80 text-zinc-400 hover:border-white/20 hover:text-zinc-200'
               }`}
             >
+              {group === 'paste' && <ClipboardPaste className="h-3 w-3" />}
               {label}
               <ChevronDown className={`h-3 w-3 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
             </button>
@@ -903,6 +975,106 @@ export function ProgressionBar({
         </div>
       )}
 
+      {openToolbarGroup === 'paste' && onPasteChordSheet && (
+        <div
+          id="progression-tools-paste"
+          className="mt-1.5 space-y-2 rounded-xl border border-cyan-400/30 bg-[#0b0d12] p-2.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-cyan-200">
+              {lang === 'zh'
+                ? '免開 YouTube・直接貼上和弦譜（自動濾歌詞、偵測調性與中英文段落）'
+                : 'Paste Chord Sheet Directly (auto-strips lyrics, detects key & sections)'}
+            </span>
+            <div className="flex items-center gap-1.5 font-mono text-[10.5px]">
+              {parsedPasteChords.length > 0 && (
+                <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-zinc-300">
+                  {parsedPasteChords.length} {lang === 'zh' ? '個和弦' : 'chords'}
+                </span>
+              )}
+              {parsedPasteKey && (
+                <span className="rounded border border-cyan-400/35 bg-cyan-500/15 px-1.5 py-0.5 font-semibold text-cyan-200">
+                  {parsedPasteKey.rootKey}{' '}
+                  {lang === 'zh'
+                    ? parsedPasteKey.mode === 'major'
+                      ? '大調'
+                      : parsedPasteKey.mode === 'minor'
+                        ? '小調'
+                        : '和聲小調'
+                    : parsedPasteKey.mode === 'major'
+                      ? 'Major'
+                      : parsedPasteKey.mode === 'minor'
+                        ? 'Minor'
+                        : 'Harmonic Minor'}
+                </span>
+              )}
+            </div>
+          </div>
+          <textarea
+            rows={3}
+            wrap="off"
+            value={pasteSheetText}
+            onChange={(e) => {
+              const sanitized = sanitizeChordSheetChars(e.target.value)
+              setPasteSheetText(formatChordsTextCase(sanitized))
+            }}
+            placeholder={
+              lang === 'zh'
+                ? '直接貼上整首和弦譜（可含歌詞、導歌：、副歌：、結尾：、| D | A/C# | Bm | ...）'
+                : 'Paste chord sheet with optional lyrics & section headers (Verse:, Chorus:, | D | A/C# | Bm | ...)'
+            }
+            className="w-full whitespace-pre overflow-x-auto rounded-lg border border-white/[0.1] bg-[#12151e] px-2.5 py-1.5 font-mono text-xs leading-snug text-zinc-100 placeholder:text-zinc-500 focus:border-cyan-400/60 focus:outline-none"
+          />
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {pasteSheetText && (
+              <button
+                type="button"
+                onClick={() => setPasteSheetText('')}
+                className="rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 text-[11px] text-zinc-400 transition hover:text-zinc-200"
+              >
+                {lang === 'zh' ? '清空' : 'Clear'}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={parsedPasteChords.length === 0}
+              onClick={() => {
+                onPasteChordSheet(
+                  parsedPasteChords.map((c) => ({
+                    symbol: c.symbol,
+                    beats: c.beats,
+                    ...(c.section ? { section: c.section } : {}),
+                  })),
+                  'append',
+                )
+                setOpenToolbarGroup(null)
+              }}
+              className="rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-35"
+            >
+              {lang === 'zh' ? '附加到草稿條' : 'Append to Bar'}
+            </button>
+            <button
+              type="button"
+              disabled={parsedPasteChords.length === 0}
+              onClick={() => {
+                onPasteChordSheet(
+                  parsedPasteChords.map((c) => ({
+                    symbol: c.symbol,
+                    beats: c.beats,
+                    ...(c.section ? { section: c.section } : {}),
+                  })),
+                  'replace',
+                )
+                setOpenToolbarGroup(null)
+              }}
+              className="rounded-lg bg-cyan-400 px-3 py-1 text-[11px] font-bold text-zinc-950 transition hover:bg-cyan-300 disabled:opacity-35"
+            >
+              {lang === 'zh' ? '匯入並自動分段' : 'Import by Sections'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Slots Grid */}
       {slots.length === 0 ? (
         <div
@@ -915,8 +1087,80 @@ export function ProgressionBar({
           {t.progEmptyHint}
         </div>
       ) : (
-        <div className="mt-2 max-h-[220px] overflow-y-auto pr-0.5 landscape-short:mt-1.5 grid grid-cols-3 gap-1.5 sm:grid-cols-6 lg:grid-cols-10 xl:grid-cols-12 landscape-short:gap-1">
-          {slots.map((slot, idx) => {
+        <div className="mt-2 max-h-[260px] space-y-2 overflow-y-auto pr-0.5 landscape-short:mt-1.5">
+          {sectionedSlotGroups.map((group) => {
+            const groupSlotIds = group.items.map(({ slot }) => slot.id)
+            const isCollapsed = Boolean(group.label && collapsedSections[group.key])
+            const allGroupSelected =
+              groupSlotIds.length > 0 &&
+              groupSlotIds.every((id) => selectedSlotIds.includes(id))
+            const isLoopingThisSection =
+              loopSelectionActive &&
+              allGroupSelected &&
+              selectedSlotIds.length === groupSlotIds.length
+            return (
+              <div key={group.key} className="space-y-1">
+                {group.label && (
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 px-0.5">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedSections((prev) => ({
+                            ...prev,
+                            [group.key]: !prev[group.key],
+                          }))
+                        }
+                        className="rounded p-0.5 text-zinc-400 transition hover:bg-white/10 hover:text-zinc-100"
+                        aria-label={isCollapsed ? 'Expand section' : 'Collapse section'}
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSelectSectionSlots?.(groupSlotIds)}
+                        title={
+                          lang === 'zh'
+                            ? '點擊選取整段和弦'
+                            : 'Click to select all chords in this section'
+                        }
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10.5px] font-bold transition ${
+                          allGroupSelected
+                            ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-100'
+                            : 'border-amber-400/35 bg-amber-500/15 text-amber-200 hover:border-amber-300/60'
+                        }`}
+                      >
+                        {group.label}
+                      </button>
+                      <span className="font-mono text-[10px] text-zinc-500">
+                        {group.items.length} {lang === 'zh' ? '格' : 'chords'}
+                      </span>
+                    </div>
+
+                    {onLoopSectionSlots && (
+                      <button
+                        type="button"
+                        onClick={() => onLoopSectionSlots(groupSlotIds)}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
+                          isLoopingThisSection
+                            ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                            : 'border-white/[0.1] bg-white/[0.04] text-zinc-300 hover:border-emerald-400/50 hover:text-emerald-200'
+                        }`}
+                      >
+                        <Repeat className="h-2.5 w-2.5" />
+                        {lang === 'zh' ? '單段循環' : 'Loop Section'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {!isCollapsed && (
+                  <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6 lg:grid-cols-10 xl:grid-cols-12 landscape-short:gap-1">
+                    {group.items.map(({ slot, idx }) => {
             const isPlayingThis = playingIndex === idx
             const isSelected = selectedSlotIds.includes(slot.id)
             const isBeingDragged = draggingSlotIdx === idx
@@ -1064,8 +1308,13 @@ export function ProgressionBar({
                     >
                       <ChevronRight className="h-2.5 w-2.5" />
                     </button>
+                    </div>
                   </div>
                 </div>
+              )
+            })}
+                  </div>
+                )}
               </div>
             )
           })}

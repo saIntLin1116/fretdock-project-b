@@ -5,6 +5,7 @@ export interface DragChordItem {
   symbol: string
   roman?: string
   beats?: number
+  section?: string
   customFrets?: (number | null)[]
 }
 

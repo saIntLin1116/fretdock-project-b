@@ -126,6 +126,7 @@ interface FretboardProps {
   ) => void
   onRenameCustomVoicing?: (symbol: string, roman?: string) => void
   onResetCustomVoicing?: () => void
+  onDragEditActiveChange?: (active: boolean) => void
 }
 
 const INLAY_FRETS = new Set([3, 5, 7, 9, 15, 17, 19, 21, 24])
@@ -184,6 +185,7 @@ export function Fretboard({
   onDragEditVoicing,
   onRenameCustomVoicing,
   onResetCustomVoicing,
+  onDragEditActiveChange,
 }: FretboardProps) {
   const t = TRANSLATIONS[lang]
   const [pulsingKey, setPulsingKey] = useState<string | null>(null)
@@ -302,6 +304,10 @@ export function Fretboard({
       setMutedGhostFrets([null, null, null, null, null, null])
     }
   }, [customVoicing])
+
+  useEffect(() => {
+    onDragEditActiveChange?.(dragEdit !== null)
+  }, [dragEdit, onDragEditActiveChange])
 
   useEffect(() => {
     if (viewMode !== 'voicing') {

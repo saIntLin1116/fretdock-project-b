@@ -35,3 +35,19 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #3f4556;
 }
+
+.ai-arrangement-workspace :is(button, input, select, textarea, summary):focus-visible {
+  outline: 2px solid #fcd34d;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-arrangement-workspace *,
+  .ai-arrangement-workspace *::before,
+  .ai-arrangement-workspace *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
