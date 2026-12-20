@@ -543,6 +543,10 @@ export default function App() {
 
   const prefsHydratedRef = useRef(false)
   useEffect(() => {
+    void audioEngine.setInstrument(instrument)
+  }, [instrument])
+
+  useEffect(() => {
     if (!prefsHydratedRef.current) {
       prefsHydratedRef.current = true
       return
