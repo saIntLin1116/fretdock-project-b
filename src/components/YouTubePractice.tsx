@@ -273,8 +273,26 @@ interface ParsedChordEvent {
   endBeat: number
 }
 
+function sanitizeChordSheetChars(text: string): string {
+  return text
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[\u00A0\u3000]/g, ' ')
+    .replace(/｜/g, '|')
+    .replace(/／/g, '/')
+    .replace(/：/g, ':')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/，/g, ',')
+    .replace(/♯/g, '#')
+    .replace(/♭/g, 'b')
+}
+
 function normalizeChordCase(raw: string): string {
-  const s = raw.trim()
+  const s = sanitizeChordSheetChars(raw)
+    .trim()
+    .replace(/[△Δ]/g, 'maj7')
+    .replace(/ø/g, 'm7b5')
+    .replace(/°/g, 'dim')
   if (!s) return s
 
   const normalizeSuffix = (rest: string): string =>
@@ -318,18 +336,25 @@ function normalizeChordCase(raw: string): string {
  * exact string length (so cursor position never jumps while typing).
  */
 function formatChordsTextCase(text: string): string {
-  return text.replace(/[^\s|]+/g, (token) => {
-    if (token === '.' || token === '-' || /^\d+$/.test(token)) return token
-    const trailMatch = token.match(/^(.+?)([,→]*)$/)
+  return text.replace(/[^\s|｜]+/g, (token) => {
+    if (
+      token === '.' ||
+      token === '-' ||
+      /^\d+$/.test(token) ||
+      /^\[.*\]$/.test(token)
+    ) {
+      return token
+    }
+    const trailMatch = token.match(/^(.+?)([,，→]*)$/)
     if (!trailMatch) return token
     const body = trailMatch[1]
     const trail = trailMatch[2]
 
-    const colonMatch = body.match(/^(.+?)(:\d*(?:\.\d*)?)$/)
+    const colonMatch = body.match(/^(.+?)([:：]\d*(?:\.\d*)?b?)$/i)
     if (colonMatch) {
       return `${normalizeChordCase(colonMatch[1])}${colonMatch[2]}${trail}`
     }
-    const parenMatch = body.match(/^(.+?)(\(\d*(?:\.\d*)?\))$/)
+    const parenMatch = body.match(/^(.+?)([(\（]\d*(?:\.\d*)?b?[)\）])$/i)
     if (parenMatch) {
       return `${normalizeChordCase(parenMatch[1])}${parenMatch[2]}${trail}`
     }
@@ -341,42 +366,72 @@ function formatChordsTextCase(text: string): string {
  * Parses flexible chord timelines:
  * - Bar-based (`|`): `| Cmaj7 | Am7 D7 | Gmaj7 |` -> 1 chord/bar = barBeats, 2 chords/bar = barBeats/2 each
  * - Beat holds (`.` or `-`): `| Am7 . . D7 |` -> Am7 gets 3 beats, D7 gets 1 beat
- * - Explicit beats (`:N` or `(N)`): `Cmaj7:4 Am7:2 D7:2` or `G(3) D(1)`
+ * - Explicit beats (`:N`, `:Nb`, `(N)`, `(Nb)`): `Cmaj7:4 Am7:2 D7:2` or `G(3b) D(1b)`
  * - Plain space-separated: `Am7 Dm7 G7 Cmaj7` -> equal barBeats per chord
- * - Automatically normalizes lowercase roots (`am7` -> `Am7`, `g/b` -> `G/B`).
+ * - Supports pasting FretDock "Copy Sheet" output, full-width punctuation, and unicode ♯/♭/Δ/ø/°.
  */
 function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
   const safeBarBeats = barBeats === 3 ? 3 : 4
-  const trimmed = text.trim()
+  // Strip FretDock copy-sheet metadata header lines & normalize pasted unicode/full-width chars
+  const cleanedLines = sanitizeChordSheetChars(text)
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*\[FretDock\]/i.test(line))
+    .map((line) => line.replace(/\[[^\]]+\]/g, ' '))
+    .join('\n')
+  const trimmed = cleanedLines.trim()
   if (!trimmed) return []
 
   const rawItems: { symbol: string; beats: number }[] = []
 
-  const parseToken = (raw: string): { symbol: string; explicitBeats?: number } | null => {
-    const clean = raw.trim().replace(/[,→]+$/g, '')
-    if (!clean) return null
-    const colonMatch = clean.match(/^(.+?):(\d+(?:\.\d+)?)$/)
-    if (colonMatch) {
-      const sym = normalizeChordCase(colonMatch[1])
-      const b = Number(colonMatch[2])
-      if (sym && getChordInfo(sym).notes.length > 0 && Number.isFinite(b) && b > 0) {
-        return { symbol: sym, explicitBeats: Math.min(16, Math.max(0.5, b)) }
-      }
-    }
-    const parenMatch = clean.match(/^(.+?)\((\d+(?:\.\d+)?)\)$/)
-    if (parenMatch) {
-      const sym = normalizeChordCase(parenMatch[1])
-      const b = Number(parenMatch[2])
-      if (sym && getChordInfo(sym).notes.length > 0 && Number.isFinite(b) && b > 0) {
-        return { symbol: sym, explicitBeats: Math.min(16, Math.max(0.5, b)) }
-      }
-    }
-    const normalized = normalizeChordCase(clean)
-    if (getChordInfo(normalized).notes.length > 0) {
-      return { symbol: normalized }
+  const tryResolveChordSymbol = (rawSym: string): string | null => {
+    const base = normalizeChordCase(rawSym)
+    if (!base) return null
+    if (getChordInfo(base).notes.length > 0) return base
+    // Try common chord-sheet alias forms (e.g. m7-5 -> m7b5, C(add9) -> Cadd9)
+    const aliased = base
+      .replace(/m7-5/gi, 'm7b5')
+      .replace(/-5\b/g, 'b5')
+      .replace(/-9\b/g, 'b9')
+      .replace(/\+9\b/g, '#9')
+      .replace(/\+5\b/g, '#5')
+      .replace(/\((add\d+|sus\d+|b5|#5|b9|#9|#11|b13)\)/gi, '$1')
+    if (aliased !== base && getChordInfo(aliased).notes.length > 0) {
+      return aliased
     }
     return null
   }
+
+  const parseToken = (raw: string): { symbol: string; explicitBeats?: number } | null => {
+    const clean = raw.trim().replace(/^[,→]+|[,→]+$/g, '')
+    if (!clean) return null
+    const colonMatch = clean.match(/^(.+?):(\d+(?:\.\d+)?)b?$/i)
+    if (colonMatch) {
+      const sym = tryResolveChordSymbol(colonMatch[1])
+      const b = Number(colonMatch[2])
+      if (sym && Number.isFinite(b) && b > 0) {
+        return { symbol: sym, explicitBeats: Math.min(16, Math.max(0.5, b)) }
+      }
+    }
+    const parenMatch = clean.match(/^(.+?)\((\d+(?:\.\d+)?)b?\)$/i)
+    if (parenMatch) {
+      const sym = tryResolveChordSymbol(parenMatch[1])
+      const b = Number(parenMatch[2])
+      if (sym && Number.isFinite(b) && b > 0) {
+        return { symbol: sym, explicitBeats: Math.min(16, Math.max(0.5, b)) }
+      }
+    }
+    const resolved = tryResolveChordSymbol(clean)
+    if (resolved) {
+      return { symbol: resolved }
+    }
+    return null
+  }
+
+  const splitChordTokens = (segment: string) =>
+    segment
+      .replace(/->|→|–|—/g, ' ')
+      .split(/[\s,]+/)
+      .filter(Boolean)
 
   if (trimmed.includes('|')) {
     const bars = trimmed
@@ -385,7 +440,7 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
       .filter((s) => s.length > 0)
 
     for (const bar of bars) {
-      const tokens = bar.split(/\s+/).filter(Boolean)
+      const tokens = splitChordTokens(bar)
       const hasExplicit = tokens.some((tk) => /(?::\d|\(\d)/.test(tk))
 
       if (hasExplicit) {
@@ -421,7 +476,7 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
       }
     }
   } else {
-    const tokens = trimmed.split(/[\s,→]+/).filter(Boolean)
+    const tokens = splitChordTokens(trimmed)
     for (const tk of tokens) {
       if ((tk === '.' || tk === '-' || tk === '%') && rawItems.length > 0) {
         rawItems[rawItems.length - 1].beats += 1
@@ -1712,15 +1767,19 @@ export function YouTubePractice({
             value={chordsText}
             onChange={(e) => {
               const el = e.target
+              const rawVal = el.value
               const start = el.selectionStart
               const end = el.selectionEnd
-              const formatted = formatChordsTextCase(el.value)
+              const sanitized = sanitizeChordSheetChars(rawVal)
+              const formatted = formatChordsTextCase(sanitized)
               setChordsText(formatted)
-              requestAnimationFrame(() => {
-                if (document.activeElement === el && start !== null && end !== null) {
-                  el.setSelectionRange(start, end)
-                }
-              })
+              if (formatted.length === rawVal.length) {
+                requestAnimationFrame(() => {
+                  if (document.activeElement === el && start !== null && end !== null) {
+                    el.setSelectionRange(start, end)
+                  }
+                })
+              }
             }}
             placeholder="Cmaj7 | Am7 D7 | Em7 . . A7 | Dm7:2 G7:2"
             className="w-full rounded-xl border border-white/[0.1] bg-[#0b0d12] p-2.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
