@@ -277,12 +277,10 @@ function sanitizeChordSheetChars(text: string): string {
   return text
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/[\u00A0\u3000]/g, ' ')
-    .replace(/｜/g, '|')
-    .replace(/／/g, '/')
-    .replace(/：/g, ':')
-    .replace(/（/g, '(')
-    .replace(/）/g, ')')
-    .replace(/，/g, ',')
+    // Convert full-width ASCII letters, digits & symbols (Ａ-Ｚ, ａ-ｚ, ０-９, ｜, ／, ＃, etc.)
+    .replace(/[\uFF01-\uFF5E]/g, (ch) =>
+      String.fromCharCode(ch.charCodeAt(0) - 0xfee0),
+    )
     .replace(/♯/g, '#')
     .replace(/♭/g, 'b')
 }
@@ -308,6 +306,14 @@ function normalizeChordCase(raw: string): string {
       .replace(/^M(?=(?:7|9|11|13)?b5\b)/, 'm')
 
   const normalizeMain = (part: string): string => {
+    // Support prefix accidental notation common in Taiwanese chord sheets: #F -> F#, #Fm7 -> F#m7, bB -> Bb
+    const prefixAcc = part.match(/^([#b])([a-gA-G])(.*)$/)
+    if (prefixAcc) {
+      const acc = prefixAcc[1]
+      const root = prefixAcc[2].toUpperCase()
+      const rest = prefixAcc[3]
+      return `${root}${acc}${normalizeSuffix(rest)}`
+    }
     const m = part.match(/^([a-gA-G])([#bB]?)(.*)$/)
     if (!m) return part
     const root = m[1].toUpperCase()
@@ -319,6 +325,11 @@ function normalizeChordCase(raw: string): string {
   }
 
   const normalizeBass = (part: string): string => {
+    // Support prefix accidental in slash bass: D/#F -> D/F#, C/bE -> C/Eb
+    const prefixAcc = part.match(/^([#b])([a-gA-G])$/)
+    if (prefixAcc) {
+      return `${prefixAcc[2].toUpperCase()}${prefixAcc[1]}`
+    }
     const m = part.match(/^([a-gA-G])([#bB]?)$/)
     if (!m) return part
     return `${m[1].toUpperCase()}${m[2] === 'B' ? 'b' : m[2]}`
@@ -372,14 +383,13 @@ function formatChordsTextCase(text: string): string {
  */
 function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
   const safeBarBeats = barBeats === 3 ? 3 : 4
-  // Strip FretDock copy-sheet metadata header lines & normalize pasted unicode/full-width chars
-  const cleanedLines = sanitizeChordSheetChars(text)
+  // Process line-by-line so mixed Chinese/English lyrics lines are cleanly ignored
+  const lines = sanitizeChordSheetChars(text)
     .split(/\r?\n/)
     .filter((line) => !/^\s*\[FretDock\]/i.test(line))
-    .map((line) => line.replace(/\[[^\]]+\]/g, ' '))
-    .join('\n')
-  const trimmed = cleanedLines.trim()
-  if (!trimmed) return []
+    .map((line) => line.replace(/\[[^\]]+\]/g, ' ').trim())
+    .filter((line) => line.length > 0)
+  if (lines.length === 0) return []
 
   const rawItems: { symbol: string; beats: number }[] = []
 
@@ -433,61 +443,74 @@ function parseChordTimeline(text: string, barBeats = 4): ParsedChordEvent[] {
       .split(/[\s,]+/)
       .filter(Boolean)
 
-  if (trimmed.includes('|')) {
-    const bars = trimmed
-      .split('|')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0)
+  for (const line of lines) {
+    if (line.includes('|')) {
+      const bars = line
+        .split('|')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0)
 
-    for (const bar of bars) {
-      const tokens = splitChordTokens(bar)
-      const hasExplicit = tokens.some((tk) => /(?::\d|\(\d)/.test(tk))
+      for (const bar of bars) {
+        const tokens = splitChordTokens(bar)
+        const hasExplicit = tokens.some((tk) => /(?::\d|\(\d)/.test(tk))
 
-      if (hasExplicit) {
-        for (const tk of tokens) {
-          const parsed = parseToken(tk)
-          if (parsed) {
-            rawItems.push({
-              symbol: parsed.symbol,
-              beats: parsed.explicitBeats ?? safeBarBeats / Math.max(1, tokens.length),
-            })
+        if (hasExplicit) {
+          for (const tk of tokens) {
+            const parsed = parseToken(tk)
+            if (parsed) {
+              rawItems.push({
+                symbol: parsed.symbol,
+                beats: parsed.explicitBeats ?? safeBarBeats / Math.max(1, tokens.length),
+              })
+            }
           }
-        }
-      } else {
-        // Count chord + hold tokens inside the bar so `Am7 . . D7` gives 3 + 1 beats
-        const validEntries: ({ kind: 'chord'; symbol: string } | { kind: 'hold' })[] = []
-        for (const tk of tokens) {
-          if (tk === '.' || tk === '-' || tk === '%') {
-            if (validEntries.length > 0) validEntries.push({ kind: 'hold' })
-            continue
+        } else {
+          // Count chord + hold tokens inside the bar so `Am7 . . D7` gives 3 + 1 beats
+          const validEntries: ({ kind: 'chord'; symbol: string } | { kind: 'hold' })[] = []
+          for (const tk of tokens) {
+            if (tk === '.' || tk === '-' || tk === '%') {
+              if (validEntries.length > 0) validEntries.push({ kind: 'hold' })
+              continue
+            }
+            const parsed = parseToken(tk)
+            if (parsed) validEntries.push({ kind: 'chord', symbol: parsed.symbol })
           }
-          const parsed = parseToken(tk)
-          if (parsed) validEntries.push({ kind: 'chord', symbol: parsed.symbol })
-        }
-        if (validEntries.length === 0) continue
-        const unitBeats = safeBarBeats / validEntries.length
-        for (const entry of validEntries) {
-          if (entry.kind === 'chord') {
-            rawItems.push({ symbol: entry.symbol, beats: unitBeats })
-          } else if (rawItems.length > 0) {
-            rawItems[rawItems.length - 1].beats += unitBeats
+          if (validEntries.length === 0) continue
+          const unitBeats = safeBarBeats / validEntries.length
+          for (const entry of validEntries) {
+            if (entry.kind === 'chord') {
+              rawItems.push({ symbol: entry.symbol, beats: unitBeats })
+            } else if (rawItems.length > 0) {
+              rawItems[rawItems.length - 1].beats += unitBeats
+            }
           }
         }
       }
-    }
-  } else {
-    const tokens = splitChordTokens(trimmed)
-    for (const tk of tokens) {
-      if ((tk === '.' || tk === '-' || tk === '%') && rawItems.length > 0) {
-        rawItems[rawItems.length - 1].beats += 1
-        continue
-      }
-      const parsed = parseToken(tk)
-      if (parsed) {
-        rawItems.push({
-          symbol: parsed.symbol,
-          beats: parsed.explicitBeats ?? safeBarBeats,
-        })
+    } else {
+      const tokens = splitChordTokens(line)
+      if (tokens.length === 0) continue
+      const parsedTokens = tokens.map((tk) =>
+        tk === '.' || tk === '-' || tk === '%'
+          ? { hold: true as const }
+          : { hold: false as const, parsed: parseToken(tk) },
+      )
+      const chordCount = parsedTokens.filter((t) => !t.hold && t.parsed !== null).length
+      if (chordCount === 0) continue
+      // Skip lines that are predominantly lyrics (e.g. English sentence containing "A" or "Am")
+      const nonHoldCount = parsedTokens.filter((t) => !t.hold).length
+      if (nonHoldCount > 0 && chordCount / nonHoldCount < 0.5) continue
+
+      for (const item of parsedTokens) {
+        if (item.hold && rawItems.length > 0) {
+          rawItems[rawItems.length - 1].beats += 1
+          continue
+        }
+        if (!item.hold && item.parsed) {
+          rawItems.push({
+            symbol: item.parsed.symbol,
+            beats: item.parsed.explicitBeats ?? safeBarBeats,
+          })
+        }
       }
     }
   }
