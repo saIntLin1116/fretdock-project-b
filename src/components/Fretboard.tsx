@@ -258,13 +258,15 @@ export function Fretboard({
   const isReverseMode = viewMode === 'reverse'
   const isScaleMode = viewMode === 'scale'
 
-  // Drag-to-edit voicing note state (when a progression slot is selected)
+  // Drag-to-edit voicing note state (supports single note or Shift/Cmd multi-selected group)
+  const [selectedVoicingStrings, setSelectedVoicingStrings] = useState<number[]>([])
   const [dragEdit, setDragEdit] = useState<{
     pointerId: number
     originStringIdx: number
     originFret: number
     targetStringIdx: number
     targetFret: number
+    movingStrings: number[]
     baseFrets: (number | null)[]
     moved: boolean
   } | null>(null)
@@ -290,6 +292,7 @@ export function Fretboard({
 
   useEffect(() => {
     setMutedGhostFrets([null, null, null, null, null, null])
+    setSelectedVoicingStrings([])
     lastVoicingDotTapRef.current = null
     lastMutedGhostTapRef.current = null
   }, [selectedSlotId])
@@ -300,29 +303,78 @@ export function Fretboard({
     }
   }, [customVoicing])
 
-  const computeDraggedFrets = (
+  useEffect(() => {
+    if (viewMode !== 'voicing') {
+      setSelectedVoicingStrings([])
+    }
+  }, [viewMode])
+
+  const computeDraggedGroup = (
     baseFrets: (number | null)[],
+    movingStrings: number[],
     originStringIdx: number,
+    originFret: number,
     targetStringIdx: number,
     targetFret: number,
-  ): (number | null)[] => {
-    const next = [...baseFrets]
-    if (targetStringIdx !== originStringIdx) {
-      next[originStringIdx] = null
+  ): {
+    frets: (number | null)[]
+    movedTargets: { stringIdx: number; fret: number }[]
+  } => {
+    const validMoving = movingStrings.filter(
+      (s) => s >= 0 && s < 6 && baseFrets[s] !== null,
+    )
+    if (validMoving.length === 0) {
+      return { frets: [...baseFrets], movedTargets: [] }
     }
-    next[targetStringIdx] = targetFret
-    return next
+
+    const rawDeltaFret = targetFret - originFret
+    const rawDeltaString = targetStringIdx - originStringIdx
+
+    // Clamp group delta so every selected note stays inside [0, totalFrets] and [0, 5]
+    let minDeltaFret = -Infinity
+    let maxDeltaFret = Infinity
+    let minDeltaString = -Infinity
+    let maxDeltaString = Infinity
+    for (const s of validMoving) {
+      const f = baseFrets[s] as number
+      minDeltaFret = Math.max(minDeltaFret, -f)
+      maxDeltaFret = Math.min(maxDeltaFret, fretCount - f)
+      minDeltaString = Math.max(minDeltaString, -s)
+      maxDeltaString = Math.min(maxDeltaString, 5 - s)
+    }
+    const deltaFret = Math.max(minDeltaFret, Math.min(maxDeltaFret, rawDeltaFret))
+    const deltaString = Math.max(
+      minDeltaString,
+      Math.min(maxDeltaString, rawDeltaString),
+    )
+
+    const next = [...baseFrets]
+    for (const s of validMoving) {
+      next[s] = null
+    }
+    const movedTargets: { stringIdx: number; fret: number }[] = []
+    for (const s of validMoving) {
+      const ns = s + deltaString
+      const nf = (baseFrets[s] as number) + deltaFret
+      next[ns] = nf
+      movedTargets.push({ stringIdx: ns, fret: nf })
+    }
+    return { frets: next, movedTargets }
   }
 
-  const previewDragFrets = useMemo(() => {
+  const previewDragResult = useMemo(() => {
     if (!dragEdit) return null
-    return computeDraggedFrets(
+    return computeDraggedGroup(
       dragEdit.baseFrets,
+      dragEdit.movingStrings,
       dragEdit.originStringIdx,
+      dragEdit.originFret,
       dragEdit.targetStringIdx,
       dragEdit.targetFret,
     )
-  }, [dragEdit])
+  }, [dragEdit, fretCount])
+
+  const previewDragFrets = previewDragResult?.frets ?? null
 
   const activeVoicing = useMemo(() => {
     if (previewDragFrets) return buildCustomVoicing(previewDragFrets, tuningId)
@@ -529,7 +581,7 @@ export function Fretboard({
       // Still allow single-tap preview sound on the first tap
     }
 
-    // When a progression slot is selected in Voicing mode, dragging an existing dot edits the chord
+    // In Voicing mode, Shift/Cmd/Ctrl+Click toggles multi-selection; dragging moves single dot or whole selected group
     if (
       canDragEditVoicing &&
       !isScaleMode &&
@@ -537,6 +589,26 @@ export function Fretboard({
       baseVoicing &&
       baseVoicing.frets[cell.stringIdx] === cell.fret
     ) {
+      if (event.shiftKey || event.metaKey || event.ctrlKey) {
+        onPlayNote(tuning.midi[cell.stringIdx] + cell.fret + capo)
+        setSelectedVoicingStrings((prev) =>
+          prev.includes(cell.stringIdx)
+            ? prev.filter((s) => s !== cell.stringIdx)
+            : [...prev, cell.stringIdx],
+        )
+        return
+      }
+
+      const activeSelected = selectedVoicingStrings.filter(
+        (s) => baseVoicing.frets[s] !== null,
+      )
+      const isDraggingGroup =
+        activeSelected.length > 1 && activeSelected.includes(cell.stringIdx)
+      const movingStrings = isDraggingGroup ? activeSelected : [cell.stringIdx]
+      if (!isDraggingGroup && selectedVoicingStrings.length > 0) {
+        setSelectedVoicingStrings([])
+      }
+
       dragNoteHandleRef.current?.stop(false)
       dragNoteHandleRef.current = onStartInteractiveNote(
         tuning.midi[cell.stringIdx] + cell.fret + capo,
@@ -547,10 +619,15 @@ export function Fretboard({
         originFret: cell.fret,
         targetStringIdx: cell.stringIdx,
         targetFret: cell.fret,
+        movingStrings,
         baseFrets: [...baseVoicing.frets],
         moved: false,
       })
       return
+    }
+
+    if (selectedVoicingStrings.length > 0 && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+      setSelectedVoicingStrings([])
     }
 
     const handle = onStartInteractiveNote(tuning.midi[cell.stringIdx] + cell.fret + capo)
@@ -640,17 +717,27 @@ export function Fretboard({
       }
       if (dragEdit.moved && onDragEditVoicing) {
         lastVoicingDotTapRef.current = null
-        const finalFrets = computeDraggedFrets(
+        const { frets: finalFrets, movedTargets } = computeDraggedGroup(
           dragEdit.baseFrets,
+          dragEdit.movingStrings,
           dragEdit.originStringIdx,
+          dragEdit.originFret,
           dragEdit.targetStringIdx,
           dragEdit.targetFret,
         )
+        if (dragEdit.movingStrings.length > 1) {
+          setSelectedVoicingStrings(movedTargets.map((t) => t.stringIdx))
+        }
         setMutedGhostFrets((prev) => {
-          if (prev[dragEdit.targetStringIdx] === null) return prev
+          let changed = false
           const next = [...prev]
-          next[dragEdit.targetStringIdx] = null
-          return next
+          for (const t of movedTargets) {
+            if (next[t.stringIdx] !== null) {
+              next[t.stringIdx] = null
+              changed = true
+            }
+          }
+          return changed ? next : prev
         })
         const detected = detectChordsFromFrets(
           finalFrets,
@@ -1981,6 +2068,50 @@ export function Fretboard({
       </div>
       </div>
 
+      {/* Multi-note Selection Toolbar (Shift+Click dots to move multiple notes together) */}
+      {!isReverseMode &&
+        !isScaleMode &&
+        effectiveViewMode === 'voicing' &&
+        !dragEdit?.moved &&
+        selectedVoicingStrings.length > 0 &&
+        baseVoicing && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-400/35 bg-emerald-950/30 px-3 py-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-emerald-300">
+                {lang === 'zh'
+                  ? `已選取 ${selectedVoicingStrings.length} 顆音符`
+                  : `${selectedVoicingStrings.length} notes selected`}
+              </span>
+              <span className="text-[11px] text-emerald-200/80">
+                {lang === 'zh'
+                  ? '直接拖曳任一已選圓點即可一起平移（Shift+點擊增減音符）'
+                  : 'Drag any selected dot to move them together (Shift+Click to toggle)'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const allActive = baseVoicing.frets
+                    .map((f, idx) => (f !== null ? idx : -1))
+                    .filter((idx) => idx >= 0)
+                  setSelectedVoicingStrings(allActive)
+                }}
+                className="rounded-md border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/25"
+              >
+                {lang === 'zh' ? '全選指型' : 'Select All'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedVoicingStrings([])}
+                className="rounded-md border border-white/[0.12] bg-white/[0.05] px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:border-white/25 hover:text-white"
+              >
+                {lang === 'zh' ? '取消選取' : 'Clear'}
+              </button>
+            </div>
+          </div>
+        )}
+
       {/* Drag-to-edit live preview / Custom Voicing candidate bar */}
       {!isReverseMode && !isScaleMode && effectiveViewMode === 'voicing' && dragEdit?.moved && previewDragFrets && (
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-400/45 bg-cyan-950/40 px-3 py-1.5 text-xs text-cyan-100">
@@ -2670,8 +2801,8 @@ export function Fretboard({
                   )}
 
                   {dragEdit?.moved &&
-                    dragEdit.originStringIdx === stringIdx &&
-                    dragEdit.originFret === fret && (
+                    dragEdit.movingStrings.includes(stringIdx) &&
+                    dragEdit.baseFrets[stringIdx] === fret && (
                       <circle
                         cx={cx}
                         cy={y}
@@ -2697,9 +2828,23 @@ export function Fretboard({
                       }
                       opacity={dotOpacity}
                     >
+                      {!dragEdit &&
+                        effectiveViewMode === 'voicing' &&
+                        isVoicingHit &&
+                        selectedVoicingStrings.includes(stringIdx) && (
+                          <circle
+                            cx={cx}
+                            cy={y}
+                            r={15}
+                            fill="rgba(52, 211, 153, 0.14)"
+                            stroke="#34d399"
+                            strokeWidth={2.1}
+                          />
+                        )}
                       {dragEdit &&
-                        dragEdit.targetStringIdx === stringIdx &&
-                        dragEdit.targetFret === fret && (
+                        previewDragResult?.movedTargets.some(
+                          (t) => t.stringIdx === stringIdx && t.fret === fret,
+                        ) && (
                           <circle
                             cx={cx}
                             cy={y}
