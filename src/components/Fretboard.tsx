@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { TRANSLATIONS, type Lang } from '../i18n'
 import type { InteractiveNoteHandle } from '../lib/audio'
+import { setChordDragData } from '../lib/dnd'
 import { VerticalChordBox } from './VerticalChordBox'
 import {
   GUITAR_TUNINGS,
@@ -838,13 +839,71 @@ export function Fretboard({
             {reverseSoundingMidis.length < 2 ? (
               <span className="text-xs text-zinc-400">{t.reverseEmpty}</span>
             ) : detectedChords.length === 0 ? (
-              <span className="text-xs text-amber-300/90">{t.reverseNoMatch}</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(() => {
+                  const fallbackSym = formatCustomChordFallbackLabel(
+                    reverseFrets,
+                    tuningId,
+                    capo,
+                    preferFlats,
+                  )
+                  return (
+                    <div
+                      draggable
+                      onDragStart={(e) =>
+                        setChordDragData(e, {
+                          symbol: fallbackSym,
+                          customFrets: [...reverseFrets],
+                        })
+                      }
+                      title={
+                        lang === 'zh'
+                          ? '可拖拉至下方進行草稿條'
+                          : 'Drag into the progression bar below'
+                      }
+                      className="inline-flex cursor-grab items-center overflow-hidden rounded-lg border border-amber-400/50 bg-amber-500/10 text-amber-200 active:cursor-grabbing"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onStrumMidiNotes(reverseSoundingMidis)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs"
+                      >
+                        <span className="font-mono font-bold">{fallbackSym}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAddChord(fallbackSym, undefined, [...reverseFrets])
+                        }
+                        title={t.addToProg}
+                        className="border-l border-white/[0.08] px-1.5 py-1.5 text-emerald-300 transition hover:bg-white/[0.08] hover:text-emerald-200"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )
+                })()}
+                <span className="text-xs text-amber-300/90">{t.reverseNoMatch}</span>
+              </div>
             ) : (
               <div className="flex flex-wrap items-center gap-1.5">
                 {detectedChords.slice(0, 4).map((det, idx) => (
                   <div
                     key={det.symbol}
-                    className={`inline-flex items-center overflow-hidden rounded-lg border ${
+                    draggable
+                    onDragStart={(e) =>
+                      setChordDragData(e, {
+                        symbol: det.symbol,
+                        roman: det.romanInKey ?? undefined,
+                        customFrets: [...reverseFrets],
+                      })
+                    }
+                    title={
+                      lang === 'zh'
+                        ? '點擊試聽，或直接拖拉至下方進行草稿條'
+                        : 'Click to audition, or drag into the progression bar'
+                    }
+                    className={`inline-flex cursor-grab items-center overflow-hidden rounded-lg border active:cursor-grabbing ${
                       idx === 0
                         ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-100'
                         : 'border-white/[0.1] bg-[#0b0d12] text-zinc-200'

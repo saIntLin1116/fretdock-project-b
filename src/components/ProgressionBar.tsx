@@ -156,7 +156,12 @@ interface ProgressionBarProps {
   onAutoVoiceLead: () => Pick<VoiceLeadingResult, 'beforeAverageFretMovement' | 'afterAverageFretMovement'>
   onShare: () => Promise<void>
   onPrintChordSheet: () => void
-  onDropChord: (symbol: string, roman?: string, insertAtIndex?: number) => void
+  onDropChord: (
+    symbol: string,
+    roman?: string,
+    insertAtIndex?: number,
+    customFrets?: (number | null)[],
+  ) => void
   onReorderSlots: (fromIndex: number, insertAtIndex: number) => void
   onOpenAiCoach?: () => void
 }
@@ -262,7 +267,7 @@ export function ProgressionBar({
 
     const chord = getChordDragData(e)
     if (chord) {
-      onDropChord(chord.symbol, chord.roman)
+      onDropChord(chord.symbol, chord.roman, undefined, chord.customFrets)
       return
     }
     const fromIdx = getSlotDragIndex(e)
@@ -302,7 +307,7 @@ export function ProgressionBar({
 
     const chord = getChordDragData(e)
     if (chord) {
-      onDropChord(chord.symbol, chord.roman, insertAt)
+      onDropChord(chord.symbol, chord.roman, insertAt, chord.customFrets)
       return
     }
 

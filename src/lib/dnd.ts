@@ -4,6 +4,7 @@ export const DND_SLOT_MIME = 'application/x-fretcraft-slot-index'
 export interface DragChordPayload {
   symbol: string
   roman?: string
+  customFrets?: (number | null)[]
 }
 
 export function setChordDragData(

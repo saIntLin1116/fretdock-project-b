@@ -75,7 +75,13 @@ export function FavoritesPanel({
                 key={fav.id}
                 draggable
                 onDragStart={(e) =>
-                  setChordDragData(e, { symbol: fav.symbol, roman: fav.tag })
+                  setChordDragData(e, {
+                    symbol: fav.symbol,
+                    roman: fav.tag,
+                    ...(fav.customFrets
+                      ? { customFrets: [...fav.customFrets] }
+                      : {}),
+                  })
                 }
                 className={`group inline-flex cursor-grab items-center overflow-hidden rounded-xl border transition active:cursor-grabbing ${
                   isActive
