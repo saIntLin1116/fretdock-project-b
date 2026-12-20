@@ -233,6 +233,9 @@ export default function App() {
   useEffect(() => {
     if (workspaceTab === 'youtube') {
       setHasMountedYoutube(true)
+      setShowKeyExplorer(false)
+    } else if (workspaceTab === 'studio') {
+      setShowKeyExplorer(true)
     }
     if (workspaceTab === 'ai-creation') {
       setHasMountedAiCreation(true)
@@ -411,10 +414,9 @@ export default function App() {
     setCompactHeader(false)
     if (workspaceTab === 'youtube') {
       setHasMountedYoutube(true)
+    } else if (workspaceTab === 'ai-creation') {
+      setHasMountedAiCreation(true)
     } else {
-      if (workspaceTab === 'ai-creation') {
-        setWorkspaceTab('studio')
-      }
       setShowFretboard(true)
     }
     setSpotlightTourStep(0)
@@ -424,6 +426,14 @@ export default function App() {
   const switchToYoutubeSpotlightTour = () => {
     setHasMountedYoutube(true)
     setWorkspaceTab('youtube')
+    setCompactHeader(false)
+    setSpotlightTourStep(0)
+    setShowSpotlightTour(true)
+  }
+
+  const switchToAiSpotlightTour = () => {
+    setHasMountedAiCreation(true)
+    setWorkspaceTab('ai-creation')
     setCompactHeader(false)
     setSpotlightTourStep(0)
     setShowSpotlightTour(true)
@@ -3297,9 +3307,24 @@ export default function App() {
                 playingIndex !== null ? progression[playingIndex]?.symbol ?? null : null
               }
               onToggleStudioPlay={() => setIsPlaying((p) => !p)}
-              onAuditionChord={(sym) =>
+              onAuditionChord={(sym) => {
                 void audioEngine.strumChord(getSoundingMidiNotes(sym, 0))
-              }
+                setSelectedSlotIds([])
+                setStandaloneCustomFavorite(null)
+                const symRoot = getChordInfo(sym).root
+                const matchedIdx = diatonicChords.findIndex(
+                  (dc) => dc.symbol === sym || dc.root === symRoot,
+                )
+                if (matchedIdx >= 0) {
+                  setSelectedDegreeIndex(matchedIdx)
+                  setCustomChordOverride(
+                    diatonicChords[matchedIdx].symbol === sym ? null : sym,
+                  )
+                } else {
+                  setCustomChordOverride(sym)
+                }
+                setVoicingIndex(0)
+              }}
               onAppendChordsToStudio={(chords) =>
                 handleAddChordsBatchToProgression(chords)
               }
@@ -3436,8 +3461,8 @@ export default function App() {
         )}
         <div
           className={
-            workspaceTab === 'studio'
-              ? 'flex flex-col gap-3 xl:flex-row xl:items-start'
+            workspaceTab === 'studio' || workspaceTab === 'youtube'
+              ? `flex flex-col gap-3 xl:flex-row xl:items-start${workspaceTab === 'youtube' ? ' mt-3' : ''}`
               : 'hidden'
           }
         >
@@ -3513,9 +3538,13 @@ export default function App() {
                           : 'Harmonic Minor'}
                   </span>
                   <span className="text-[11px] text-zinc-400">
-                    {lang === 'zh'
-                      ? '專注模式：指板＋分段草稿條同屏（播放時可直接點按指板彈 Riff）'
-                      : 'Focus view: Fretboard + Progression Bar (play riffs on fretboard during playback)'}
+                    {workspaceTab === 'youtube'
+                      ? lang === 'zh'
+                        ? '已同步工作室完整指板（可點按、拖曳改音、改草稿條和弦；點擊右側可展開延伸和弦）'
+                        : 'Full Studio Fretboard synced (tap, drag-edit, edit progression; expand for extensions)'
+                      : lang === 'zh'
+                        ? '專注模式：指板＋分段草稿條同屏（播放時可直接點按指板彈 Riff）'
+                        : 'Focus view: Fretboard + Progression Bar (play riffs on fretboard during playback)'}
                   </span>
                 </div>
                 <button
@@ -3524,7 +3553,7 @@ export default function App() {
                   className="inline-flex items-center gap-1 rounded-md border border-amber-400/35 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/20"
                 >
                   <ChevronDown className="h-3 w-3" />
-                  {lang === 'zh' ? '展開選調與和弦盤' : 'Show Key Explorer'}
+                  {lang === 'zh' ? '展開選調與延伸和弦' : 'Show Key & Extensions'}
                 </button>
               </div>
             )}
@@ -3871,10 +3900,11 @@ export default function App() {
       {showSpotlightTour && (
         <SpotlightTour
           lang={lang}
-          mode={workspaceTab === 'youtube' ? 'youtube' : 'studio'}
+          mode={workspaceTab}
           step={spotlightTourStep}
           onStepChange={handleSpotlightStepChange}
           onSwitchToYoutubeTour={switchToYoutubeSpotlightTour}
+          onSwitchToAiTour={switchToAiSpotlightTour}
           onClose={() => setShowSpotlightTour(false)}
           onOpenGuide={() => setShowGuide(true)}
         />

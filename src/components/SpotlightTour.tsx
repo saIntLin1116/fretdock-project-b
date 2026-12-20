@@ -4,10 +4,11 @@ import { TRANSLATIONS, type Lang } from '../i18n'
 
 interface SpotlightTourProps {
   lang: Lang
-  mode: 'studio' | 'youtube'
+  mode: 'studio' | 'youtube' | 'ai-creation'
   step: number
   onStepChange: (step: number) => void
   onSwitchToYoutubeTour?: () => void
+  onSwitchToAiTour?: () => void
   onClose: () => void
   onOpenGuide: () => void
 }
@@ -31,6 +32,7 @@ export function SpotlightTour({
   step,
   onStepChange,
   onSwitchToYoutubeTour,
+  onSwitchToAiTour,
   onClose,
   onOpenGuide,
 }: SpotlightTourProps) {
@@ -45,15 +47,42 @@ export function SpotlightTour({
           { target: 'tour-yt-ab', title: t.tourYtAbTitle, description: t.tourYtAbDesc },
           { target: 'tour-yt-chords', title: t.tourYtChordsTitle, description: t.tourYtChordsDesc },
         ]
-      : [
-          { target: 'tour-header', title: t.tourHeaderTitle, description: t.tourHeaderDesc },
-          { target: 'tour-key-explorer', title: t.tourKeyTitle, description: t.tourKeyDesc },
-          { target: 'tour-fretboard', title: t.tourFretboardTitle, description: t.tourFretboardDesc },
-          { target: 'tour-tuning-capo', title: t.tourTuningTitle, description: t.tourTuningDesc },
-          { target: 'tour-substitutions', title: t.tourSubstitutionsTitle, description: t.tourSubstitutionsDesc },
-          { target: 'tour-progression', title: t.tourProgressionTitle, description: t.tourProgressionDesc },
-          { target: 'tour-ai-tools', title: t.tourAiTitle, description: t.tourAiDesc },
-        ]
+      : mode === 'ai-creation'
+        ? [
+            {
+              target: 'tour-ai-prompt',
+              title: lang === 'zh' ? '1. 輸入靈感與情緒' : '1. Describe Your Song Idea',
+              description:
+                lang === 'zh'
+                  ? '輸入一句歌曲想法或直接套用靈感範例，也可點選情緒標籤與「更多設定」指定調性、拍號或段落長度。'
+                  : 'Type a short prompt or pick a starter idea, then fine-tune mood tags, key, time signature, or length in More settings.',
+            },
+            {
+              target: 'tour-ai-style',
+              title: lang === 'zh' ? '2. 選編曲風格並生成' : '2. Choose Style & Generate',
+              description:
+                lang === 'zh'
+                  ? '挑選 5 種吉他編曲風格（滑鼠懸停或手機長按可看手感說明），按下生成即可產生主歌＋副歌兩段和弦進行。'
+                  : 'Pick from 5 guitar styles (hover or long-press for feel details), then generate a complete Verse + Chorus progression.',
+            },
+            {
+              target: 'tour-ai-result',
+              title: lang === 'zh' ? '3. 試聽、看樂理並送進工作室' : '3. Preview, Inspect & Send to Studio',
+              description:
+                lang === 'zh'
+                  ? '點選和弦可即時試聽並查看共同音與半音移動提示；滿意後一鍵送進編曲工作室調整指型、列印練習紙或匯出 MIDI。'
+                  : 'Click chords to audition and inspect voice-leading cues, then send the arrangement to Studio, print a practice sheet, or export MIDI.',
+            },
+          ]
+        : [
+            { target: 'tour-header', title: t.tourHeaderTitle, description: t.tourHeaderDesc },
+            { target: 'tour-key-explorer', title: t.tourKeyTitle, description: t.tourKeyDesc },
+            { target: 'tour-fretboard', title: t.tourFretboardTitle, description: t.tourFretboardDesc },
+            { target: 'tour-tuning-capo', title: t.tourTuningTitle, description: t.tourTuningDesc },
+            { target: 'tour-substitutions', title: t.tourSubstitutionsTitle, description: t.tourSubstitutionsDesc },
+            { target: 'tour-progression', title: t.tourProgressionTitle, description: t.tourProgressionDesc },
+            { target: 'tour-ai-tools', title: t.tourAiTitle, description: t.tourAiDesc },
+          ]
   const currentStep = Math.min(Math.max(step, 0), steps.length - 1)
   const item = steps[currentStep]
 
@@ -213,6 +242,15 @@ export function SpotlightTour({
                 className="inline-flex items-center gap-1 rounded-lg border border-rose-400/45 bg-rose-500/15 px-2.5 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
               >
                 {t.tourTryYoutube}
+              </button>
+            )}
+            {mode !== 'ai-creation' && currentStep === steps.length - 1 && onSwitchToAiTour && (
+              <button
+                type="button"
+                onClick={onSwitchToAiTour}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+              >
+                {lang === 'zh' ? '看 AI 創作' : 'Try AI Creation'}
               </button>
             )}
             <button type="button" onClick={() => currentStep === steps.length - 1 ? onClose() : onStepChange(currentStep + 1)} className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-300">
